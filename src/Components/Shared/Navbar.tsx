@@ -8,14 +8,36 @@ const Navbar = () => {
 
   const navLinks = [
     { name: "Rent Cars", href: "/rentcar" },
-    { name: "Rent Motorcycles", href: "#rent-motorcycles" },
-    { name: "How It Works", href: "#how-it-works" },
-    { name: "Host a Ride", href: "#host-a-ride" },
-    { name: "About", href: "#about" },
-    { name: "Help Center", href: "#help-center" },
+    { name: "Rent Motorcycles", href: "/rentcar" },
+    { name: "How It Works", href: "/#how-it-works" },
+    { name: "Host a Ride", href: "/#host-a-ride" },
+    { name: "About", href: "/#about" },
+    { name: "Help Center", href: "/#help-center" },
   ];
 
   const closeMobileMenu = () => setIsMobileMenuOpen(false);
+
+  const handleNavClick = (
+  e: React.MouseEvent<HTMLAnchorElement>,
+  href: string
+) => {
+  closeMobileMenu();
+
+  if (
+    href.startsWith("/#") &&
+    typeof window !== "undefined" &&
+    window.location.pathname === "/"
+  ) {
+    const targetId = href.replace("/#", "");
+    const element = document.getElementById(targetId);
+
+    if (element) {
+      e.preventDefault();
+      window.history.pushState(null, "", href);
+      element.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }
+};
 
   return (
     <header className="w-full bg-white border-b border-gray-100 sticky top-0 z-50">
@@ -24,7 +46,11 @@ const Navbar = () => {
           {/* Left Side: Logo + Navigation Links */}
           <div className="flex items-center gap-8">
             {/* Brand Logo */}
-            <Link href="/" className="flex items-center gap-2 shrink-0">
+            <Link
+              href="/"
+              onClick={closeMobileMenu}
+              className="flex items-center gap-2 shrink-0"
+            >
               <svg
                 className="w-7 h-7 text-slate-700"
                 viewBox="0 0 24 24"
@@ -49,6 +75,7 @@ const Navbar = () => {
                 <Link
                   key={link.name}
                   href={link.href}
+                  onClick={(e) => handleNavClick(e, link.href)}
                   className="text-sm font-medium text-slate-600 hover:text-slate-900 transition-colors"
                 >
                   {link.name}
@@ -101,7 +128,8 @@ const Navbar = () => {
 
             {/* Primary CTA Button */}
             <Link
-              href="#list-your-ride"
+              href="/#host-a-ride"
+              onClick={(e) => handleNavClick(e, "/#host-a-ride")}
               className="bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-4 py-2 rounded-md shadow-sm transition-colors"
             >
               List Your Ride
@@ -113,7 +141,7 @@ const Navbar = () => {
             <button
               type="button"
               onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
-              className="p-2 rounded-md text-slate-600 hover:text-slate-900 hover:bg-gray-100"
+              className="p-2 rounded-md text-slate-600 hover:text-slate-900 hover:bg-gray-100 cursor-pointer"
               aria-label="Toggle menu"
             >
               {isMobileMenuOpen ? (
@@ -137,7 +165,7 @@ const Navbar = () => {
             <Link
               key={link.name}
               href={link.href}
-              onClick={closeMobileMenu}
+              onClick={(e) => handleNavClick(e, link.href)}
               className="block text-sm font-medium text-slate-700 hover:text-blue-600 py-1"
             >
               {link.name}
@@ -158,8 +186,8 @@ const Navbar = () => {
               Sign in
             </Link>
             <Link
-              href="#list-your-ride"
-              onClick={closeMobileMenu}
+              href="/#host-a-ride"
+              onClick={(e) => handleNavClick(e, "/#host-a-ride")}
               className="w-full text-center bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-4 py-2.5 rounded-md transition-colors"
             >
               List Your Ride

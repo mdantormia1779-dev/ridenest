@@ -234,7 +234,7 @@ const RideNestSections = () => {
         </section>
 
         {/* 2. How Rental Works */}
-        <section aria-labelledby="how-rental-works">
+        <section id="how-it-works" className="scroll-mt-20" aria-labelledby="how-rental-works">
           <h2 id="how-rental-works" className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 mb-5">
             How Rental Works
           </h2>

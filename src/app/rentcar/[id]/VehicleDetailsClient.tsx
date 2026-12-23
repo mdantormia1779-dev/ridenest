@@ -3,6 +3,7 @@
 import { Vehicle } from '@/app/data/vehicles';
 import Image from 'next/image';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import React, { useState } from 'react';
 
 interface VehicleDetailsClientProps {
@@ -35,19 +36,31 @@ const StarIcon = () => (
 );
 
 export default function VehicleDetailsClient({ vehicle }: VehicleDetailsClientProps) {
+  const router = useRouter();
   const [activeImageIdx, setActiveImageIdx] = useState(0);
   const [pickupDate, setPickupDate] = useState('Oct 12');
   const [pickupTime, setPickupTime] = useState('10:00 AM');
   const [returnDate, setReturnDate] = useState('Oct 16');
   const [returnTime, setReturnTime] = useState('10:00 AM');
   const [location, setLocation] = useState(vehicle.location);
-  const [booked, setBooked] = useState(false);
 
   const days = 4;
   const baseTotal = vehicle.pricePerDay * days;
   const serviceFee = 25;
   const insuranceFee = 32;
   const grandTotal = baseTotal + serviceFee + insuranceFee;
+
+  const handleBookNow = () => {
+    const query = new URLSearchParams({
+      pickupDate,
+      pickupTime,
+      returnDate,
+      returnTime,
+      location,
+      days: String(days),
+    });
+    router.push(`/booking/${vehicle.id}?${query.toString()}`);
+  };
 
   const specs = [
     { label: 'Engine', value: vehicle.engine },
@@ -310,12 +323,11 @@ export default function VehicleDetailsClient({ vehicle }: VehicleDetailsClientPr
 
               <button
                 type="button"
-                onClick={() => setBooked(true)}
+                onClick={handleBookNow}
                 className="w-full rounded-lg bg-blue-600 hover:bg-blue-700 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors cursor-pointer"
               >
-                {booked ? 'Booking Requested!' : 'Book Now'}
+                Book Now
               </button>
-
               <p className="text-center text-[11px] text-slate-400">
                 Free cancellation up to 24h before trip
               </p>

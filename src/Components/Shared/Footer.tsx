@@ -10,11 +10,11 @@ const FOOTER_COLUMNS: FooterColumn[] = [
   {
     title: 'Vehicle Types',
     links: [
-      { label: 'Rent Cars', href: '#rent-cars' },
-      { label: 'Rent Motorcycles', href: '#rent-motorcycles' },
-      { label: 'How It Works', href: '#how-it-works' },
-      { label: 'Host a Ride', href: '#host-a-ride' },
-      { label: 'Popular Sedans', href: '#popular-sedans' },
+      { label: 'Rent Cars', href: '/rentcar' },
+      { label: 'Rent Motorcycles', href: '/rentcar' },
+      { label: 'How It Works', href: '/#how-it-works' },
+      { label: 'Host a Ride', href: '/#host-a-ride' },
+      { label: 'Popular Sedans', href: '/rentcar' },
     ],
   },
   {
@@ -30,7 +30,7 @@ const FOOTER_COLUMNS: FooterColumn[] = [
   {
     title: 'Company',
     links: [
-      { label: 'About', href: '#about' },
+      { label: 'About', href: '/#about' },
       { label: 'Insurance', href: '#insurance' },
       { label: 'Communities', href: '#communities' },
       { label: 'Careers', href: '#careers' },
@@ -42,7 +42,7 @@ const FOOTER_COLUMNS: FooterColumn[] = [
     links: [
       { label: 'Blog', href: '#blog' },
       { label: 'Host Resources', href: '#host-resources' },
-      { label: 'Help Center', href: '#help-center' },
+      { label: 'Help Center', href: '/#help-center' },
       { label: 'Reviews', href: '#reviews' },
     ],
   },
@@ -55,9 +55,7 @@ const FOOTER_COLUMNS: FooterColumn[] = [
   },
 ];
 
-const Footer = async () => {
-  'use cache';
-
+const Footer = () => {
   const year = new Date().getFullYear();
 
   return (
