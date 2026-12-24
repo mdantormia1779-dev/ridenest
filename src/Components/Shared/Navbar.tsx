@@ -11,8 +11,8 @@ const Navbar = () => {
     { name: "Rent Motorcycles", href: "/rentcar" },
     { name: "How It Works", href: "/#how-it-works" },
     { name: "Host a Ride", href: "/#host-a-ride" },
-    { name: "About", href: "/#about" },
-    { name: "Help Center", href: "/#help-center" },
+    { name: "About", href: "/about" },
+    { name: "Help Center", href: "/helpcenter" },
   ];
 
   const closeMobileMenu = () => setIsMobileMenuOpen(false);
