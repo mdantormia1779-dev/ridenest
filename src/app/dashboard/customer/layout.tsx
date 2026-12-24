@@ -1,5 +1,5 @@
 import React, { Suspense } from 'react';
-import DashboardSidebar from './DashboardSidebar';
+import DashboardSidebar from '../../../Components/dashbaord/user/DashboardSidebar';
 
 export default function DashboardLayout({
   children,
