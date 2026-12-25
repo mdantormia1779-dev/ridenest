@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -18,6 +18,12 @@ import {
   Settings,
   LogOut,
 } from "lucide-react";
+import {
+  AUTH_CHANGE_EVENT,
+  clearAuthSession,
+  getStoredUser,
+} from "@/lib/auth-storage";
+import type { AuthUser } from "@/services/auth.service";
 
 interface NavItem {
   name: string;
@@ -50,26 +56,64 @@ const bottomLinks: NavItem[] = [
 export default function OwnerSidebar() {
   const pathname = usePathname();
   const router = useRouter();
+  const [user, setUser] = useState<AuthUser | null>(null);
+
+  useEffect(() => {
+    const syncUser = () => {
+      setUser(getStoredUser());
+    };
+
+    const timer = window.setTimeout(syncUser, 0);
+
+    const handleStorage = (e: StorageEvent) => {
+      if (
+        e.key === "ridenest_token" ||
+        e.key === "ridenest_user" ||
+        e.key === null
+      ) {
+        syncUser();
+      }
+    };
+
+    window.addEventListener("storage", handleStorage);
+    window.addEventListener(AUTH_CHANGE_EVENT, syncUser);
+
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("storage", handleStorage);
+      window.removeEventListener(AUTH_CHANGE_EVENT, syncUser);
+    };
+  }, [pathname]);
 
   const handleLogout = () => {
-    // Clear auth data if stored locally
+    clearAuthSession();
     localStorage.removeItem("token");
     localStorage.removeItem("user");
     sessionStorage.clear();
+    setUser(null);
 
-    // Redirect to login page
     router.replace("/login");
+    router.refresh();
   };
+
+  const displayName = user?.name?.trim() || "Owner";
+  const initials =
+    displayName
+      .split(" ")
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((part) => part[0]?.toUpperCase())
+      .join("") || "OW";
 
   return (
     <aside className="fixed inset-y-0 left-0 z-40 w-64 bg-[#0B1120] text-slate-300 border-r border-slate-800 flex flex-col justify-between overflow-hidden">
       <div className="flex flex-col min-h-0 flex-1">
         <div className="flex items-center gap-3 px-6 py-5 border-b border-slate-800/80 shrink-0">
           <div className="w-9 h-9 rounded-xl bg-blue-600 text-white font-bold flex items-center justify-center">
-            D
+            R
           </div>
           <div>
-            <p className="text-white font-semibold text-base leading-tight">DriveShare</p>
+            <p className="text-white font-semibold text-base leading-tight">RideNest</p>
             <p className="text-xs text-slate-400">Vehicle Owner</p>
           </div>
         </div>
@@ -129,19 +173,23 @@ export default function OwnerSidebar() {
         })}
 
         <div className="mt-2 flex items-center justify-between px-3 py-2.5 rounded-xl bg-slate-900 border border-slate-800">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-full bg-linear-to-tr from-blue-500 to-emerald-500 text-white text-xs font-bold flex items-center justify-center">
-              AM
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-full bg-linear-to-tr from-blue-500 to-emerald-500 text-white text-xs font-bold flex items-center justify-center shrink-0">
+              {initials}
             </div>
-            <div>
-              <p className="text-xs font-semibold text-white">Alex Mercer</p>
-              <p className="text-[11px] text-slate-400">Pro Host</p>
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-white truncate">
+                {displayName}
+              </p>
+              <p className="text-[11px] text-slate-400 truncate">
+                {user?.role || "OWNER"}
+              </p>
             </div>
           </div>
           <button
             type="button"
             onClick={handleLogout}
-            className="text-slate-400 hover:text-red-400 transition-colors cursor-pointer"
+            className="text-slate-400 hover:text-red-400 transition-colors cursor-pointer shrink-0"
             aria-label="Logout"
           >
             <LogOut className="w-4 h-4" />

@@ -1,6 +1,8 @@
 'use client';
 
 import React, { useState } from 'react';
+import { getStoredToken } from '@/lib/auth-storage';
+import { changeUserPassword } from '@/services/auth.service';
 
 interface NotificationPrefs {
   pickupReminders: boolean;
@@ -20,6 +22,11 @@ export default function SettingsPage() {
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [isUpdatingPassword, setIsUpdatingPassword] = useState(false);
+  const [passwordMessage, setPasswordMessage] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   // Notifications
   const [prefs, setPrefs] = useState<NotificationPrefs>({
@@ -30,11 +37,13 @@ export default function SettingsPage() {
   });
 
   // UI feedback & Danger modal
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(
+    null
+  );
   const [showDeleteModal, setShowDeleteModal] = useState(false);
 
-  const showToast = (msg: string) => {
-    setToast(msg);
+  const showToast = (message: string, type: 'success' | 'error' = 'success') => {
+    setToast({ type, message });
     setTimeout(() => setToast(null), 3500);
   };
 
@@ -43,20 +52,63 @@ export default function SettingsPage() {
     showToast('Account preferences updated.');
   };
 
-  const handlePasswordUpdate = (e: React.FormEvent) => {
+  const handlePasswordUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
+    setPasswordMessage(null);
+
     if (!currentPassword || !newPassword) {
-      showToast('Please fill in current and new password.');
+      setPasswordMessage({
+        type: 'error',
+        text: 'Please fill in current and new password.',
+      });
+      return;
+    }
+    if (newPassword.length < 6) {
+      setPasswordMessage({
+        type: 'error',
+        text: 'New password must be at least 6 characters.',
+      });
       return;
     }
     if (newPassword !== confirmPassword) {
-      showToast('New password and confirmation do not match.');
+      setPasswordMessage({
+        type: 'error',
+        text: 'New password and confirmation do not match.',
+      });
       return;
     }
-    setCurrentPassword('');
-    setNewPassword('');
-    setConfirmPassword('');
-    showToast('Password updated successfully.');
+
+    const token = getStoredToken();
+    if (!token) {
+      setPasswordMessage({
+        type: 'error',
+        text: 'Please sign in again to update your password.',
+      });
+      return;
+    }
+
+    setIsUpdatingPassword(true);
+    try {
+      const res = await changeUserPassword(token, {
+        currentPassword,
+        newPassword,
+      });
+
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setPasswordMessage({
+        type: 'success',
+        text: res?.message || 'Password updated successfully.',
+      });
+    } catch (err) {
+      setPasswordMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to update password.',
+      });
+    } finally {
+      setIsUpdatingPassword(false);
+    }
   };
 
   const togglePref = (key: keyof NotificationPrefs) => {
@@ -81,12 +133,18 @@ export default function SettingsPage() {
 
       {/* Toast */}
       {toast && (
-        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-semibold text-emerald-800 flex items-center justify-between">
-          <span>{toast}</span>
+        <div
+          className={`rounded-xl border px-4 py-3 text-xs font-semibold flex items-center justify-between ${
+            toast.type === 'error'
+              ? 'border-red-200 bg-red-50 text-red-800'
+              : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+          }`}
+        >
+          <span>{toast.message}</span>
           <button
             type="button"
             onClick={() => setToast(null)}
-            className="text-emerald-700 hover:text-emerald-950 cursor-pointer"
+            className="opacity-70 hover:opacity-100 cursor-pointer"
           >
             ✕
           </button>
@@ -205,6 +263,25 @@ export default function SettingsPage() {
         </div>
 
         <form onSubmit={handlePasswordUpdate} className="space-y-4">
+          {passwordMessage && (
+            <div
+              className={`rounded-xl border px-4 py-3 text-xs font-semibold flex items-center justify-between ${
+                passwordMessage.type === 'error'
+                  ? 'border-red-200 bg-red-50 text-red-700'
+                  : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+              }`}
+            >
+              <span>{passwordMessage.text}</span>
+              <button
+                type="button"
+                onClick={() => setPasswordMessage(null)}
+                className="opacity-70 hover:opacity-100 cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
             <div>
               <label className="block font-semibold text-slate-700 mb-1.5">
@@ -212,8 +289,12 @@ export default function SettingsPage() {
               </label>
               <input
                 type="password"
+                required
                 value={currentPassword}
-                onChange={(e) => setCurrentPassword(e.target.value)}
+                onChange={(e) => {
+                  setCurrentPassword(e.target.value);
+                  if (passwordMessage) setPasswordMessage(null);
+                }}
                 placeholder="••••••••"
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white"
               />
@@ -224,9 +305,14 @@ export default function SettingsPage() {
               </label>
               <input
                 type="password"
+                required
+                minLength={6}
                 value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="Min 8 characters"
+                onChange={(e) => {
+                  setNewPassword(e.target.value);
+                  if (passwordMessage) setPasswordMessage(null);
+                }}
+                placeholder="Min 6 characters"
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white"
               />
             </div>
@@ -236,8 +322,13 @@ export default function SettingsPage() {
               </label>
               <input
                 type="password"
+                required
+                minLength={6}
                 value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
+                onChange={(e) => {
+                  setConfirmPassword(e.target.value);
+                  if (passwordMessage) setPasswordMessage(null);
+                }}
                 placeholder="Repeat new password"
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white"
               />
@@ -247,9 +338,10 @@ export default function SettingsPage() {
           <div className="flex justify-end">
             <button
               type="submit"
-              className="rounded-xl bg-blue-600 hover:bg-blue-700 px-4 py-2.5 text-xs font-semibold text-white shadow-sm shadow-blue-600/20 transition-colors cursor-pointer"
+              disabled={isUpdatingPassword}
+              className="rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 px-4 py-2.5 text-xs font-semibold text-white shadow-sm shadow-blue-600/20 transition-colors cursor-pointer"
             >
-              Update Password
+              {isUpdatingPassword ? 'Updating...' : 'Update Password'}
             </button>
           </div>
         </form>
@@ -340,7 +432,7 @@ export default function SettingsPage() {
               <p className="font-semibold text-slate-900">
                 Chrome on Desktop &bull; Current Session
               </p>
-              <p className="text-slate-500 mt-0.5">San Francisco, CA &bull; Active now</p>
+              <p className="text-slate-500 mt-0.5">Active now</p>
             </div>
             <span className="rounded-full bg-emerald-50 text-emerald-700 px-2.5 py-0.5 text-[11px] font-semibold">
               Active

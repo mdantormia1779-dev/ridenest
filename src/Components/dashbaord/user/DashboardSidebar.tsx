@@ -1,8 +1,9 @@
 'use client';
 
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
-import React, { useState } from 'react';
+import { usePathname, useRouter } from 'next/navigation';
+import React, { useMemo, useState } from 'react';
+import { clearAuthSession, getStoredUser } from '@/lib/auth-storage';
 
 const DASHBOARD_BASE = '/dashboard/customer';
 
@@ -21,7 +22,17 @@ const NAV_ITEMS = [
 
 export default function DashboardSidebar() {
   const pathname = usePathname();
+  const router = useRouter();
   const [mobileOpen, setMobileOpen] = useState(false);
+
+  const storedUser = useMemo(() => getStoredUser(), []);
+  const displayName = storedUser?.name || 'Alex Rivera';
+  const initials = displayName
+    .split(' ')
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase())
+    .join('') || 'AR';
 
   const isActive = (href: string) => {
     if (href === DASHBOARD_BASE) {
@@ -31,6 +42,14 @@ export default function DashboardSidebar() {
       return pathname === '/rentcar' || pathname.startsWith('/rentcar/');
     }
     return pathname === href || pathname.startsWith(`${href}/`);
+  };
+
+  const handleLogout = () => {
+    clearAuthSession();
+    sessionStorage.clear();
+    setMobileOpen(false);
+    router.replace('/login');
+    router.refresh();
   };
 
   return (
@@ -78,10 +97,10 @@ export default function DashboardSidebar() {
           {/* User Profile Mini Card */}
           <div className="flex items-center gap-3 p-2.5 rounded-xl bg-white/5 border border-white/10 mb-4">
             <div className="h-9 w-9 rounded-full bg-blue-500/30 border border-blue-400/40 flex items-center justify-center text-xs font-bold shrink-0">
-              AR
+              {initials}
             </div>
             <div className="min-w-0">
-              <p className="text-sm font-semibold truncate">Alex Rivera</p>
+              <p className="text-sm font-semibold truncate">{displayName}</p>
               <p className="text-[11px] text-slate-400">Customer</p>
             </div>
           </div>
@@ -111,13 +130,14 @@ export default function DashboardSidebar() {
 
         {/* Logout */}
         <div className="p-3 border-t border-white/10">
-          <Link
-            href="/login"
-            className="flex items-center gap-3 px-3.5 py-2 rounded-xl text-sm font-medium text-slate-300 hover:bg-rose-500/15 hover:text-rose-300 transition-colors"
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="w-full flex items-center gap-3 px-3.5 py-2 rounded-xl text-sm font-medium text-slate-300 hover:bg-rose-500/15 hover:text-rose-300 transition-colors cursor-pointer"
           >
             <span className="w-5 text-center text-xs">⏻</span>
             <span>Logout</span>
-          </Link>
+          </button>
         </div>
       </aside>
     </>

@@ -18,6 +18,7 @@ import {
   LogOut,
   ShieldCheck,
 } from "lucide-react";
+import { clearAuthSession } from "@/lib/auth-storage";
 
 const BASE = "/dashboard/admin";
 
@@ -47,10 +48,10 @@ export default function AdminSidebar() {
   const router = useRouter();
 
   const handleLogout = () => {
-    localStorage.removeItem("token");
-    localStorage.removeItem("user");
+    clearAuthSession();
     sessionStorage.clear();
     router.replace("/login");
+    router.refresh();
   };
 
   return (
