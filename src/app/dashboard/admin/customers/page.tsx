@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Search,
   UserCheck,
@@ -17,7 +17,16 @@ import {
   MapPin,
   Trash2,
   AlertTriangle,
+  Loader2,
+  RefreshCw,
 } from "lucide-react";
+import { AdminUser } from "@/Components/dashbaord/admin/types/driveshare";
+import { getStoredToken } from "@/lib/auth-storage";
+import {
+  fetchAdminUsers,
+  updateAdminUserStatus,
+  deleteAdminUser,
+} from "@/services/admin-users.service";
 
 type AccountStatus = "Active" | "Blocked" | "Pending";
 type StatusFilter = "ALL" | AccountStatus;
@@ -36,73 +45,20 @@ interface CustomerRecord {
   lastBooking: string;
 }
 
-const INITIAL_CUSTOMERS: CustomerRecord[] = [
-  {
-    id: "CUS-101",
-    name: "Nadia Islam",
-    email: "nadia.islam@mail.com",
-    phone: "+880 1711-234567",
-    city: "Dhaka",
-    totalBookings: 12,
-    totalSpent: 1480.0,
-    status: "Active",
-    verifiedLicense: true,
-    joinedAt: "2026-01-10",
-    lastBooking: "2026-12-18",
-  },
-  {
-    id: "CUS-102",
-    name: "Rafiq Ahmed",
-    email: "rafiq.ahmed@mail.com",
-    phone: "+880 1812-987654",
-    city: "Chattogram",
-    totalBookings: 8,
-    totalSpent: 1120.5,
-    status: "Active",
-    verifiedLicense: true,
-    joinedAt: "2026-02-22",
-    lastBooking: "2026-12-15",
-  },
-  {
-    id: "CUS-103",
-    name: "Tariq Hasan",
-    email: "tariq.hasan@mail.com",
-    phone: "+880 1913-456789",
-    city: "Sylhet",
-    totalBookings: 2,
-    totalSpent: 210.0,
-    status: "Blocked",
-    verifiedLicense: false,
-    joinedAt: "2026-04-19",
-    lastBooking: "2026-09-04",
-  },
-  {
-    id: "CUS-104",
-    name: "Sadia Karim",
-    email: "sadia.karim@mail.com",
-    phone: "+880 1614-112233",
-    city: "Dhaka",
-    totalBookings: 5,
-    totalSpent: 645.0,
-    status: "Active",
-    verifiedLicense: true,
-    joinedAt: "2026-06-05",
-    lastBooking: "2026-12-11",
-  },
-  {
-    id: "CUS-105",
-    name: "Imran Chowdhury",
-    email: "imran.c@mail.com",
-    phone: "+880 1755-889900",
-    city: "Rajshahi",
-    totalBookings: 0,
-    totalSpent: 0,
-    status: "Pending",
-    verifiedLicense: false,
-    joinedAt: "2026-12-20",
-    lastBooking: "—",
-  },
-];
+type RawCustomerUser = AdminUser & {
+  phone?: string | null;
+  city?: string | null;
+  address?: string | null;
+  totalBookings?: number;
+  bookingsCount?: number;
+  totalSpent?: number;
+  spentTotal?: number;
+  verifiedLicense?: boolean;
+  licenseVerified?: boolean;
+  createdAt?: string;
+  joinedAt?: string;
+  lastBooking?: string | null;
+};
 
 const STATUS_STYLE: Record<AccountStatus, string> = {
   Active: "bg-emerald-500/10 text-emerald-700 ring-1 ring-emerald-600/20",
@@ -110,9 +66,56 @@ const STATUS_STYLE: Record<AccountStatus, string> = {
   Pending: "bg-amber-500/10 text-amber-700 ring-1 ring-amber-600/20",
 };
 
+function normalizeStatus(status?: string): AccountStatus {
+  const normalized = (status || "").toUpperCase();
+  if (normalized === "BLOCKED" || normalized === "SUSPENDED") return "Blocked";
+  if (normalized === "PENDING") return "Pending";
+  return "Active";
+}
+
+function formatDate(value?: string | null): string {
+  if (!value) return "—";
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return value;
+  return parsed.toISOString().slice(0, 10);
+}
+
+function mapUserToCustomer(u: RawCustomerUser): CustomerRecord {
+  const tripsValue =
+    typeof u.totalBookings === "number"
+      ? u.totalBookings
+      : typeof u.bookingsCount === "number"
+      ? u.bookingsCount
+      : typeof u.tripsOrFleet === "number"
+      ? u.tripsOrFleet
+      : 0;
+
+  const spentValue =
+    typeof u.totalSpent === "number"
+      ? u.totalSpent
+      : typeof u.spentTotal === "number"
+      ? u.spentTotal
+      : 0;
+
+  return {
+    id: u.id,
+    name: u.name || "Unnamed Customer",
+    email: u.email || "—",
+    phone: u.phone || "—",
+    city: u.city || u.address || "—",
+    totalBookings: tripsValue,
+    totalSpent: spentValue,
+    status: normalizeStatus(u.status),
+    verifiedLicense: Boolean(u.verifiedLicense ?? u.licenseVerified),
+    joinedAt: formatDate(u.joinedAt ?? u.createdAt),
+    lastBooking: formatDate(u.lastBooking),
+  };
+}
+
 function getInitials(name: string) {
   return name
     .split(" ")
+    .filter(Boolean)
     .map((p) => p[0])
     .slice(0, 2)
     .join("")
@@ -120,22 +123,117 @@ function getInitials(name: string) {
 }
 
 export default function CustomerManagementPage() {
-  const [customers, setCustomers] = useState<CustomerRecord[]>(INITIAL_CUSTOMERS);
+  const [customers, setCustomers] = useState<CustomerRecord[]>([]);
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("ALL");
   const [selected, setSelected] = useState<CustomerRecord | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<CustomerRecord | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [feedback, setFeedback] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedSearch(search.trim()), 300);
+    return () => window.clearTimeout(t);
+  }, [search]);
+
+  useEffect(() => {
+    let ignore = false;
+
+    const loadCustomers = async () => {
+      const token = getStoredToken();
+      if (!token) {
+        if (!ignore) {
+          setLoading(false);
+          setFeedback({
+            type: "error",
+            text: "Please sign in again to view customers.",
+          });
+        }
+        return;
+      }
+
+      try {
+        const list = await fetchAdminUsers(token, {
+          role: "CUSTOMER",
+          search: debouncedSearch || undefined,
+        });
+        if (!ignore) {
+          const onlyCustomers = (list as RawCustomerUser[])
+            .filter((u) => (u.role || "").toUpperCase() === "CUSTOMER")
+            .map(mapUserToCustomer);
+          setCustomers(onlyCustomers);
+          setFeedback(null);
+        }
+      } catch (err) {
+        if (!ignore) {
+          setFeedback({
+            type: "error",
+            text: err instanceof Error ? err.message : "Failed to load customers.",
+          });
+        }
+      } finally {
+        if (!ignore) {
+          setLoading(false);
+        }
+      }
+    };
+
+    void loadCustomers();
+
+    return () => {
+      ignore = true;
+    };
+  }, [debouncedSearch]);
+
+  const handleRefresh = useCallback(async () => {
+    const token = getStoredToken();
+    if (!token) {
+      setFeedback({
+        type: "error",
+        text: "Please sign in again to view customers.",
+      });
+      return;
+    }
+
+    setRefreshing(true);
+    setFeedback(null);
+
+    try {
+      const list = await fetchAdminUsers(token, {
+        role: "CUSTOMER",
+        search: debouncedSearch || undefined,
+      });
+      const onlyCustomers = (list as RawCustomerUser[])
+        .filter((u) => (u.role || "").toUpperCase() === "CUSTOMER")
+        .map(mapUserToCustomer);
+      setCustomers(onlyCustomers);
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err instanceof Error ? err.message : "Failed to refresh customers.",
+      });
+    } finally {
+      setRefreshing(false);
+    }
+  }, [debouncedSearch]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !deleting) {
         setDeleteTarget(null);
         setSelected(null);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [deleting]);
 
   const filteredCustomers = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -159,31 +257,91 @@ export default function CustomerManagementPage() {
     return { total, active, blocked, totalSpent };
   }, [customers]);
 
-  const toggleBlock = (id: string) => {
+  const toggleBlock = async (customer: CustomerRecord) => {
+    const token = getStoredToken();
+    if (!token) {
+      setFeedback({
+        type: "error",
+        text: "Session expired. Please sign in again.",
+      });
+      return;
+    }
+
+    const nextStatus: "Active" | "Blocked" =
+      customer.status === "Blocked" ? "Active" : "Blocked";
+    const prevCustomers = customers;
+
+    setBusyId(customer.id);
+    setFeedback(null);
     setCustomers((prev) =>
-      prev.map((c) =>
-        c.id === id
-          ? { ...c, status: c.status === "Blocked" ? "Active" : "Blocked" }
-          : c
-      )
+      prev.map((c) => (c.id === customer.id ? { ...c, status: nextStatus } : c))
     );
-    if (selected?.id === id) {
-      setSelected((prev) =>
-        prev
-          ? { ...prev, status: prev.status === "Blocked" ? "Active" : "Blocked" }
-          : null
+
+    try {
+      const updated = await updateAdminUserStatus(token, customer.id, nextStatus);
+      const finalStatus = updated?.status
+        ? normalizeStatus(updated.status)
+        : nextStatus;
+
+      setCustomers((prev) =>
+        prev.map((c) => (c.id === customer.id ? { ...c, status: finalStatus } : c))
       );
+      setSelected((prev) =>
+        prev && prev.id === customer.id ? { ...prev, status: finalStatus } : prev
+      );
+      setFeedback({
+        type: "success",
+        text: `Customer ${nextStatus === "Blocked" ? "blocked" : "unblocked"}.`,
+      });
+    } catch (err) {
+      setCustomers(prevCustomers);
+      setFeedback({
+        type: "error",
+        text: err instanceof Error ? err.message : "Failed to update status.",
+      });
+    } finally {
+      setBusyId(null);
     }
   };
 
-  const confirmDelete = () => {
+  const confirmDelete = async () => {
     if (!deleteTarget) return;
-    const targetId = deleteTarget.id;
-    setCustomers((prev) => prev.filter((c) => c.id !== targetId));
-    if (selected?.id === targetId) {
-      setSelected(null);
+
+    const token = getStoredToken();
+    if (!token) {
+      setFeedback({
+        type: "error",
+        text: "Session expired. Please sign in again.",
+      });
+      setDeleteTarget(null);
+      return;
     }
-    setDeleteTarget(null);
+
+    const target = deleteTarget;
+    setDeleting(true);
+    setBusyId(target.id);
+    setFeedback(null);
+
+    try {
+      await deleteAdminUser(token, target.id);
+      setCustomers((prev) => prev.filter((c) => c.id !== target.id));
+      if (selected?.id === target.id) {
+        setSelected(null);
+      }
+      setDeleteTarget(null);
+      setFeedback({
+        type: "success",
+        text: `"${target.name}" has been deleted.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err instanceof Error ? err.message : "Failed to delete customer.",
+      });
+    } finally {
+      setDeleting(false);
+      setBusyId(null);
+    }
   };
 
   const handleExportCSV = () => {
@@ -271,16 +429,40 @@ export default function CustomerManagementPage() {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleExportCSV}
-          disabled={filteredCustomers.length === 0}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-2xs hover:bg-slate-50 disabled:opacity-50"
-        >
-          <Download className="w-3.5 h-3.5 text-slate-500" />
-          Export CSV
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleRefresh}
+            disabled={refreshing || loading}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 shadow-2xs hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
+            Refresh
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportCSV}
+            disabled={filteredCustomers.length === 0}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-2xs hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5 text-slate-500" />
+            Export CSV
+          </button>
+        </div>
       </div>
+
+      {feedback && (
+        <div
+          className={`rounded-xl border px-3.5 py-2 text-xs font-semibold shrink-0 ${
+            feedback.type === "error"
+              ? "border-rose-200 bg-rose-50 text-rose-700"
+              : "border-emerald-200 bg-emerald-50 text-emerald-800"
+          }`}
+        >
+          {feedback.text}
+        </div>
+      )}
 
       {/* Summary Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 shrink-0">
@@ -314,7 +496,13 @@ export default function CustomerManagementPage() {
           <input
             type="text"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => {
+              const next = e.target.value;
+              setSearch(next);
+              if (next.trim() !== debouncedSearch) {
+                setLoading(true);
+              }
+            }}
             placeholder="Search ID, name, email, city..."
             className="w-full pl-8 pr-3 py-1.5 bg-slate-50/70 border border-slate-200/80 rounded-xl text-xs text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
           />
@@ -326,7 +514,7 @@ export default function CustomerManagementPage() {
               key={tab}
               type="button"
               onClick={() => setStatusFilter(tab)}
-              className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all ${
+              className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
                 statusFilter === tab
                   ? "bg-white text-slate-900 shadow-2xs"
                   : "text-slate-600 hover:text-slate-900"
@@ -354,100 +542,116 @@ export default function CustomerManagementPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filteredCustomers.map((c) => (
-                <tr key={c.id} className="hover:bg-blue-50/35 transition-colors">
-                  <td className="px-4 py-2.5">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span className="w-7 h-7 rounded-full bg-slate-900 text-white text-[10px] font-bold flex items-center justify-center shrink-0">
-                        {getInitials(c.name)}
-                      </span>
-                      <div className="min-w-0">
-                        <p className="font-semibold text-slate-900 truncate">
-                          {c.name}
-                        </p>
-                        <p className="text-[11px] text-slate-400 truncate">
-                          {c.email}
-                        </p>
-                      </div>
-                    </div>
-                  </td>
-                  <td className="px-4 py-2.5 text-slate-600 hidden md:table-cell whitespace-nowrap">
-                    {c.city}
-                  </td>
-                  <td className="px-4 py-2.5 text-right font-semibold text-slate-800 tabular-nums whitespace-nowrap">
-                    {c.totalBookings}
-                  </td>
-                  <td className="px-4 py-2.5 text-right font-semibold text-slate-900 tabular-nums whitespace-nowrap">
-                    ${c.totalSpent.toFixed(2)}
-                  </td>
-                  <td className="px-4 py-2.5 hidden sm:table-cell whitespace-nowrap">
-                    <span
-                      className={`px-2 py-0.5 rounded-md text-[11px] font-medium ${
-                        c.verifiedLicense
-                          ? "bg-emerald-50 text-emerald-700"
-                          : "bg-slate-100 text-slate-600"
-                      }`}
-                    >
-                      {c.verifiedLicense ? "Verified" : "Unverified"}
+              {loading ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-10 text-center text-slate-500">
+                    <span className="inline-flex items-center gap-2">
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      Loading customers...
                     </span>
-                  </td>
-                  <td className="px-4 py-2.5 whitespace-nowrap">
-                    <span
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold ${
-                        STATUS_STYLE[c.status]
-                      }`}
-                    >
-                      <span className="w-1.5 h-1.5 rounded-full bg-current" />
-                      {c.status}
-                    </span>
-                  </td>
-                  <td className="px-4 py-2.5 text-right whitespace-nowrap">
-                    <div className="inline-flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setSelected(c)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-semibold text-slate-700 hover:border-blue-300 hover:text-blue-600"
-                      >
-                        <Eye className="w-3 h-3" />
-                        View
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => toggleBlock(c.id)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-semibold hover:bg-slate-50"
-                      >
-                        {c.status === "Blocked" ? (
-                          <>
-                            <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                            Unblock
-                          </>
-                        ) : (
-                          <>
-                            <ShieldBan className="w-3 h-3 text-rose-600" />
-                            Block
-                          </>
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setDeleteTarget(c)}
-                        title="Delete customer"
-                        aria-label={`Delete ${c.name}`}
-                        className="inline-flex items-center justify-center p-1.5 rounded-lg border border-slate-200 bg-white text-slate-500 hover:border-rose-300 hover:bg-rose-50 hover:text-rose-600 transition-colors cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
                   </td>
                 </tr>
-              ))}
-
-              {filteredCustomers.length === 0 && (
+              ) : filteredCustomers.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="px-4 py-10 text-center text-slate-500">
                     No customers match your search or filter.
                   </td>
                 </tr>
+              ) : (
+                filteredCustomers.map((c) => {
+                  const isBusy = busyId === c.id;
+                  return (
+                    <tr key={c.id} className="hover:bg-blue-50/35 transition-colors">
+                      <td className="px-4 py-2.5">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="w-7 h-7 rounded-full bg-slate-900 text-white text-[10px] font-bold flex items-center justify-center shrink-0">
+                            {getInitials(c.name)}
+                          </span>
+                          <div className="min-w-0">
+                            <p className="font-semibold text-slate-900 truncate">
+                              {c.name}
+                            </p>
+                            <p className="text-[11px] text-slate-400 truncate">
+                              {c.email}
+                            </p>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="px-4 py-2.5 text-slate-600 hidden md:table-cell whitespace-nowrap">
+                        {c.city}
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-semibold text-slate-800 tabular-nums whitespace-nowrap">
+                        {c.totalBookings}
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-semibold text-slate-900 tabular-nums whitespace-nowrap">
+                        ${c.totalSpent.toFixed(2)}
+                      </td>
+                      <td className="px-4 py-2.5 hidden sm:table-cell whitespace-nowrap">
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[11px] font-medium ${
+                            c.verifiedLicense
+                              ? "bg-emerald-50 text-emerald-700"
+                              : "bg-slate-100 text-slate-600"
+                          }`}
+                        >
+                          {c.verifiedLicense ? "Verified" : "Unverified"}
+                        </span>
+                      </td>
+                      <td className="px-4 py-2.5 whitespace-nowrap">
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                            STATUS_STYLE[c.status]
+                          }`}
+                        >
+                          <span className="w-1.5 h-1.5 rounded-full bg-current" />
+                          {c.status}
+                        </span>
+                      </td>
+                      <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setSelected(c)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-semibold text-slate-700 hover:border-blue-300 hover:text-blue-600 cursor-pointer"
+                          >
+                            <Eye className="w-3 h-3" />
+                            View
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => toggleBlock(c)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-semibold hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                          >
+                            {isBusy ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : c.status === "Blocked" ? (
+                              <>
+                                <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                                Unblock
+                              </>
+                            ) : (
+                              <>
+                                <ShieldBan className="w-3 h-3 text-rose-600" />
+                                Block
+                              </>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => setDeleteTarget(c)}
+                            title="Delete customer"
+                            aria-label={`Delete ${c.name}`}
+                            className="inline-flex items-center justify-center p-1.5 rounded-lg border border-slate-200 bg-white text-slate-500 hover:border-rose-300 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50 transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -477,7 +681,7 @@ export default function CustomerManagementPage() {
               <button
                 type="button"
                 onClick={() => setSelected(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 cursor-pointer"
                 aria-label="Close"
               >
                 <X className="w-4 h-4" />
@@ -485,20 +689,32 @@ export default function CustomerManagementPage() {
             </div>
 
             <div className="space-y-2 text-xs text-slate-600">
-              <p className="flex items-center gap-2"><Mail className="w-3.5 h-3.5 text-slate-400" /> {selected.email}</p>
-              <p className="flex items-center gap-2"><Phone className="w-3.5 h-3.5 text-slate-400" /> {selected.phone}</p>
-              <p className="flex items-center gap-2"><MapPin className="w-3.5 h-3.5 text-slate-400" /> {selected.city}</p>
-              <p className="flex items-center gap-2"><Calendar className="w-3.5 h-3.5 text-slate-400" /> Joined {selected.joinedAt} • Last booking {selected.lastBooking}</p>
+              <p className="flex items-center gap-2">
+                <Mail className="w-3.5 h-3.5 text-slate-400" /> {selected.email}
+              </p>
+              <p className="flex items-center gap-2">
+                <Phone className="w-3.5 h-3.5 text-slate-400" /> {selected.phone}
+              </p>
+              <p className="flex items-center gap-2">
+                <MapPin className="w-3.5 h-3.5 text-slate-400" /> {selected.city}
+              </p>
+              <p className="flex items-center gap-2">
+                <Calendar className="w-3.5 h-3.5 text-slate-400" /> Joined {selected.joinedAt} • Last booking {selected.lastBooking}
+              </p>
             </div>
 
             <div className="grid grid-cols-2 gap-2.5 pt-2">
               <div className="rounded-xl bg-slate-50 p-3">
                 <p className="text-[10px] font-semibold uppercase text-slate-400">Bookings</p>
-                <p className="text-base font-bold text-slate-900 tabular-nums">{selected.totalBookings}</p>
+                <p className="text-base font-bold text-slate-900 tabular-nums">
+                  {selected.totalBookings}
+                </p>
               </div>
               <div className="rounded-xl bg-slate-50 p-3">
                 <p className="text-[10px] font-semibold uppercase text-slate-400">Total Spent</p>
-                <p className="text-base font-bold text-slate-900 tabular-nums">${selected.totalSpent.toFixed(2)}</p>
+                <p className="text-base font-bold text-slate-900 tabular-nums">
+                  ${selected.totalSpent.toFixed(2)}
+                </p>
               </div>
             </div>
 
@@ -515,15 +731,16 @@ export default function CustomerManagementPage() {
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => toggleBlock(selected.id)}
-                  className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  disabled={busyId === selected.id}
+                  onClick={() => toggleBlock(selected)}
+                  className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
                 >
                   {selected.status === "Blocked" ? "Unblock Account" : "Block Account"}
                 </button>
                 <button
                   type="button"
                   onClick={() => setSelected(null)}
-                  className="px-4 py-2 rounded-xl bg-blue-600 text-xs font-semibold text-white hover:bg-blue-700"
+                  className="px-4 py-2 rounded-xl bg-blue-600 text-xs font-semibold text-white hover:bg-blue-700 cursor-pointer"
                 >
                   Close
                 </button>
@@ -537,7 +754,7 @@ export default function CustomerManagementPage() {
       {deleteTarget && (
         <div
           className="fixed inset-0 z-60 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={() => setDeleteTarget(null)}
+          onClick={() => !deleting && setDeleteTarget(null)}
         >
           <div
             className="relative overflow-hidden bg-white rounded-2xl border border-rose-200/80 w-full max-w-md shadow-2xl"
@@ -562,9 +779,10 @@ export default function CustomerManagementPage() {
                 </div>
                 <button
                   type="button"
+                  disabled={deleting}
                   onClick={() => setDeleteTarget(null)}
                   aria-label="Cancel delete"
-                  className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                  className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-50 cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -598,18 +816,29 @@ export default function CustomerManagementPage() {
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
                 <button
                   type="button"
+                  disabled={deleting}
                   onClick={() => setDeleteTarget(null)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="button"
+                  disabled={deleting}
                   onClick={confirmDelete}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 text-xs font-semibold text-white shadow-xs hover:bg-rose-700 transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 text-xs font-semibold text-white shadow-xs hover:bg-rose-700 disabled:opacity-50 transition-colors cursor-pointer"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  Yes, Delete
+                  {deleting ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      Deleting...
+                    </>
+                  ) : (
+                    <>
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Yes, Delete
+                    </>
+                  )}
                 </button>
               </div>
             </div>
