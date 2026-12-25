@@ -1,44 +1,49 @@
 'use client';
 
-import { CUSTOMER_BOOKINGS, CustomerBooking } from '@/app/data/dashboardData';
 import Image from 'next/image';
 import Link from 'next/link';
-import React, { useMemo, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 
-const EXTRA_HISTORY: CustomerBooking[] = [
-  {
-    id: 'RN-1014',
-    vehicleId: '2',
-    vehicleName: 'BMW M4 Competition',
-    vehicleType: 'Sport Coupe',
-    thumbnail:
-      'https://images.unsplash.com/photo-1555215695-3004980ad54e?auto=format&fit=crop&w=400&q=80',
-    rentalDates: 'Aug 04 - Aug 07, 2026',
-    pickupLocation: 'Downtown Station',
-    totalAmount: 585,
-    bookingStatus: 'Completed',
-    paymentStatus: 'Paid',
-  },
-  {
-    id: 'RN-0998',
-    vehicleId: '6',
-    vehicleName: 'Ducati Monster 937',
-    vehicleType: 'Motorcycle',
-    thumbnail:
-      'https://images.unsplash.com/photo-1568772585407-9361bd9bf3a8?auto=format&fit=crop&w=400&q=80',
-    rentalDates: 'Jul 19 - Jul 20, 2026',
-    pickupLocation: 'SFO Terminal 2',
-    totalAmount: 110,
-    bookingStatus: 'Cancelled',
-    paymentStatus: 'Refunded',
-  },
-];
+const API_BASE =
+  process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, '') || 'http://localhost:5000';
+
+const FALLBACK_THUMBNAIL =
+  'https://images.unsplash.com/photo-1555215695-3004980ad54e?auto=format&fit=crop&w=400&q=80';
+
+interface ApiBookingRecord {
+  id: string;
+  vehicleId: string;
+  pickupDate?: string;
+  returnDate?: string;
+  pickupLocation?: string;
+  totalAmount?: number;
+  status?: string;
+  paymentStatus?: string;
+  vehicle?: {
+    title?: string | null;
+    name?: string | null;
+    category?: string | null;
+    images?: string[] | null;
+  } | null;
+}
+
+interface NormalizedHistoryBooking {
+  id: string;
+  vehicleId: string;
+  vehicleName: string;
+  vehicleType: string;
+  thumbnail: string;
+  rentalDates: string;
+  pickupLocation: string;
+  totalAmount: number;
+  bookingStatus: 'Completed' | 'Cancelled';
+  paymentStatus: 'Paid' | 'Refunded' | 'Pending';
+}
 
 const HISTORY_STATUS_STYLE: Record<string, string> = {
   Completed: 'bg-slate-100 text-slate-700 ring-1 ring-inset ring-slate-500/20',
   Cancelled: 'bg-rose-50 text-rose-700 ring-1 ring-inset ring-rose-600/20',
-  Active: 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/20',
-  Confirmed: 'bg-blue-50 text-blue-700 ring-1 ring-inset ring-blue-600/20',
 };
 
 const PAYMENT_BADGE_STYLE: Record<string, string> = {
@@ -47,16 +52,228 @@ const PAYMENT_BADGE_STYLE: Record<string, string> = {
   Pending: 'bg-slate-100 text-slate-600 border-slate-200',
 };
 
+function getAuthToken(): string | null {
+  if (typeof window === 'undefined') return null;
+
+  const keys = ['token', 'accessToken', 'authToken', 'ridenest_token'];
+  for (const key of keys) {
+    const localVal = window.localStorage.getItem(key);
+    if (localVal && localVal.trim() && localVal !== 'null' && localVal !== 'undefined') {
+      return localVal.trim();
+    }
+    const sessionVal = window.sessionStorage.getItem(key);
+    if (sessionVal && sessionVal.trim() && sessionVal !== 'null' && sessionVal !== 'undefined') {
+      return sessionVal.trim();
+    }
+  }
+
+  for (const storage of [window.localStorage, window.sessionStorage]) {
+    for (const key of ['user', 'currentUser', 'authUser']) {
+      const raw = storage.getItem(key);
+      if (!raw) continue;
+      try {
+        const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+        if (parsed && typeof parsed.token === 'string' && parsed.token.trim()) {
+          return parsed.token.trim();
+        }
+        if (parsed && (parsed.id || parsed._id || parsed.email)) {
+          return 'cookie-session';
+        }
+      } catch {
+        // Ignore malformed JSON
+      }
+    }
+  }
+
+  return null;
+}
+
+function formatDateRange(pickupDate?: string, returnDate?: string): string {
+  if (!pickupDate || !returnDate) return 'Dates unavailable';
+  const start = new Date(pickupDate);
+  const end = new Date(returnDate);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+    return `${pickupDate} - ${returnDate}`;
+  }
+  const opts: Intl.DateTimeFormatOptions = {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  };
+  return `${start.toLocaleDateString('en-US', opts)} - ${end.toLocaleDateString('en-US', opts)}`;
+}
+
+function normalizeHistoryItem(item: ApiBookingRecord): NormalizedHistoryBooking | null {
+  const statusUpper = String(item.status || '').toUpperCase();
+  if (
+    statusUpper !== 'COMPLETED' &&
+    statusUpper !== 'CANCELLED' &&
+    statusUpper !== 'REJECTED'
+  ) {
+    return null;
+  }
+
+  const paymentUpper = String(item.paymentStatus || 'UNPAID').toUpperCase();
+  const paymentStatus: NormalizedHistoryBooking['paymentStatus'] =
+    paymentUpper === 'PAID'
+      ? 'Paid'
+      : paymentUpper === 'REFUNDED'
+      ? 'Refunded'
+      : 'Pending';
+
+  const images = Array.isArray(item.vehicle?.images)
+    ? item.vehicle.images.filter((img): img is string => typeof img === 'string' && img.trim().length > 0)
+    : [];
+
+  return {
+    id: item.id,
+    vehicleId: item.vehicleId,
+    vehicleName: item.vehicle?.title || item.vehicle?.name || 'Vehicle Rental',
+    vehicleType: item.vehicle?.category || 'Rental',
+    thumbnail: images[0] || FALLBACK_THUMBNAIL,
+    rentalDates: formatDateRange(item.pickupDate, item.returnDate),
+    pickupLocation: item.pickupLocation || 'Pickup Station',
+    totalAmount: Number(item.totalAmount || 0),
+    bookingStatus: statusUpper === 'COMPLETED' ? 'Completed' : 'Cancelled',
+    paymentStatus,
+  };
+}
+
 export default function BookingHistoryPage() {
+  const router = useRouter();
   const [statusFilter, setStatusFilter] = useState<'All' | 'Completed' | 'Cancelled'>('All');
   const [search, setSearch] = useState('');
+  const [historyItems, setHistoryItems] = useState<NormalizedHistoryBooking[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
-  const historyItems = useMemo(() => {
-    const pastFromMain = CUSTOMER_BOOKINGS.filter(
-      (b) => b.bookingStatus === 'Completed' || b.bookingStatus === 'Cancelled'
-    );
-    return [...pastFromMain, ...EXTRA_HISTORY];
+  const buildHeaders = useCallback((): HeadersInit | null => {
+    const token = getAuthToken();
+    if (!token) return null;
+    const headers: HeadersInit = { 'Content-Type': 'application/json' };
+    if (token !== 'cookie-session') {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    return headers;
   }, []);
+
+  const fetchHistory = useCallback(
+    async (signal?: AbortSignal) => {
+      const headers = buildHeaders();
+      if (!headers) {
+        router.push('/login?callbackUrl=/dashboard/customer/bookings/history');
+        return;
+      }
+
+      setLoading(true);
+      try {
+        const res = await fetch(`${API_BASE}/api/bookings`, {
+          headers,
+          credentials: 'include',
+          cache: 'no-store',
+          signal,
+        });
+
+        if (signal?.aborted) return;
+
+        if (res.status === 401) {
+          router.push('/login?callbackUrl=/dashboard/customer/bookings/history');
+          return;
+        }
+
+        const data = (await res.json().catch(() => ({}))) as {
+          success?: boolean;
+          message?: string;
+          bookings?: ApiBookingRecord[];
+        };
+
+        if (!res.ok) {
+          throw new Error(data.message || 'Failed to load booking history.');
+        }
+
+        const records = Array.isArray(data.bookings) ? data.bookings : [];
+        const normalized = records
+          .map(normalizeHistoryItem)
+          .filter((item): item is NormalizedHistoryBooking => item !== null);
+
+        setError(null);
+        setHistoryItems(normalized);
+      } catch (err) {
+        if (signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+          return;
+        }
+        setError(err instanceof Error ? err.message : 'Unable to load booking history.');
+      } finally {
+        if (!signal?.aborted) {
+          setLoading(false);
+        }
+      }
+    },
+    [buildHeaders, router]
+  );
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let active = true;
+
+    const run = async () => {
+      const headers = buildHeaders();
+      if (!headers) {
+        router.push('/login?callbackUrl=/dashboard/customer/bookings/history');
+        return;
+      }
+
+      try {
+        const res = await fetch(`${API_BASE}/api/bookings`, {
+          headers,
+          credentials: 'include',
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+
+        if (!active) return;
+
+        if (res.status === 401) {
+          router.push('/login?callbackUrl=/dashboard/customer/bookings/history');
+          return;
+        }
+
+        const data = (await res.json().catch(() => ({}))) as {
+          success?: boolean;
+          message?: string;
+          bookings?: ApiBookingRecord[];
+        };
+
+        if (!res.ok) {
+          throw new Error(data.message || 'Failed to load booking history.');
+        }
+
+        const records = Array.isArray(data.bookings) ? data.bookings : [];
+        const normalized = records
+          .map(normalizeHistoryItem)
+          .filter((item): item is NormalizedHistoryBooking => item !== null);
+
+        setError(null);
+        setHistoryItems(normalized);
+      } catch (err) {
+        if (!active || (err instanceof DOMException && err.name === 'AbortError')) {
+          return;
+        }
+        setError(err instanceof Error ? err.message : 'Unable to load booking history.');
+      } finally {
+        if (active) {
+          setLoading(false);
+        }
+      }
+    };
+
+    void run();
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [buildHeaders, router]);
 
   const filteredItems = useMemo(() => {
     return historyItems.filter((item) => {
@@ -125,27 +342,45 @@ export default function BookingHistoryPage() {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleExportCsv}
-          className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-4 py-2.5 text-xs font-semibold text-slate-700 shadow-xs transition-colors cursor-pointer shrink-0"
-        >
-          <svg
-            className="w-4 h-4 text-slate-500"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth={1.8}
-            viewBox="0 0 24 24"
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => void fetchHistory()}
+            disabled={loading}
+            className="inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-60 px-3.5 py-2.5 text-xs font-semibold text-slate-700 shadow-xs transition-colors cursor-pointer"
           >
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"
-            />
-          </svg>
-          <span>Export CSV</span>
-        </button>
+            {loading ? 'Refreshing...' : 'Refresh'}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            disabled={filteredItems.length === 0}
+            className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 px-4 py-2.5 text-xs font-semibold text-slate-700 shadow-xs transition-colors cursor-pointer"
+          >
+            <svg
+              className="w-4 h-4 text-slate-500"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={1.8}
+              viewBox="0 0 24 24"
+            >
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"
+              />
+            </svg>
+            <span>Export CSV</span>
+          </button>
+        </div>
       </div>
+
+      {error && (
+        <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-700">
+          {error}
+        </div>
+      )}
 
       {/* Summary Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -158,7 +393,7 @@ export default function BookingHistoryPage() {
         <div className="rounded-2xl bg-white border border-slate-200/80 p-4 shadow-xs">
           <p className="text-xs font-medium text-slate-500">Completed Spend</p>
           <p className="mt-1 text-2xl font-bold text-slate-900">
-            ${totalCompletedSpend.toLocaleString()}.00
+            ${totalCompletedSpend.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
           </p>
         </div>
         <div className="rounded-2xl bg-white border border-slate-200/80 p-4 shadow-xs">
@@ -203,7 +438,11 @@ export default function BookingHistoryPage() {
       </div>
 
       {/* History Table */}
-      {filteredItems.length === 0 ? (
+      {loading ? (
+        <div className="rounded-2xl bg-white border border-slate-200/80 p-12 text-center shadow-xs">
+          <p className="text-sm font-medium text-slate-600">Loading booking history...</p>
+        </div>
+      ) : filteredItems.length === 0 ? (
         <div className="rounded-2xl bg-white border border-slate-200/80 p-12 text-center shadow-xs">
           <p className="text-sm font-semibold text-slate-900">No matching history</p>
           <p className="text-xs text-slate-500 mt-1">
@@ -238,6 +477,7 @@ export default function BookingHistoryPage() {
                             alt={item.vehicleName}
                             fill
                             sizes="72px"
+                            unoptimized
                             className="object-cover"
                           />
                         </div>
@@ -282,7 +522,7 @@ export default function BookingHistoryPage() {
                     </td>
 
                     <td className="py-4 px-3 font-bold text-slate-900">
-                      ${item.totalAmount.toLocaleString()}.00
+                      ${item.totalAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </td>
 
                     <td className="py-4 pl-3 pr-6 text-right">

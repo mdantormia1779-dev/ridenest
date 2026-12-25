@@ -122,6 +122,49 @@ function extractGatewayUrl(payload: unknown): string | null {
   return null;
 }
 
+function extractBookingId(payload: unknown): string | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const obj = payload as Record<string, unknown>;
+  const booking =
+    obj.booking && typeof obj.booking === 'object'
+      ? (obj.booking as Record<string, unknown>)
+      : obj.data && typeof obj.data === 'object'
+      ? (obj.data as Record<string, unknown>)
+      : obj;
+
+  const id = booking.id ?? booking._id;
+  return typeof id === 'string' && id.trim() ? id.trim() : null;
+}
+
+function toIsoDateRange(
+  pickupDate: string,
+  pickupTime: string,
+  returnDate: string,
+  returnTime: string,
+  fallbackDays: number
+): { pickupIso: string; returnIso: string } {
+  const year = new Date().getFullYear();
+  const parsedPickup = new Date(`${pickupDate} ${year} ${pickupTime}`);
+  const parsedReturn = new Date(`${returnDate} ${year} ${returnTime}`);
+
+  if (!Number.isNaN(parsedPickup.getTime()) && !Number.isNaN(parsedReturn.getTime()) && parsedReturn > parsedPickup) {
+    return {
+      pickupIso: parsedPickup.toISOString(),
+      returnIso: parsedReturn.toISOString(),
+    };
+  }
+
+  const start = new Date();
+  start.setDate(start.getDate() + 1);
+  const end = new Date(start);
+  end.setDate(start.getDate() + Math.max(1, fallbackDays));
+
+  return {
+    pickupIso: start.toISOString(),
+    returnIso: end.toISOString(),
+  };
+}
+
 export default function VehicleDetailsClient({ vehicle }: VehicleDetailsClientProps) {
   const router = useRouter();
   const [activeImageIdx, setActiveImageIdx] = useState(0);
@@ -159,12 +202,13 @@ export default function VehicleDetailsClient({ vehicle }: VehicleDetailsClientPr
   const baseTotal = vehicle.pricePerDay * days;
   const serviceFee = 25;
   const insuranceFee = 32;
+  const depositAmount = 150;
   const grandTotal = baseTotal + serviceFee + insuranceFee;
 
   const handleBookNow = async () => {
     setBookingError(null);
 
-    const query = new URLSearchParams({
+    const baseQuery = new URLSearchParams({
       pickupDate,
       pickupTime,
       returnDate,
@@ -174,11 +218,11 @@ export default function VehicleDetailsClient({ vehicle }: VehicleDetailsClientPr
       total: String(grandTotal),
       gateway: 'sslcommerz',
     });
-    const bookingUrl = `/booking/${vehicle.id}?${query.toString()}`;
+    const fallbackBookingUrl = `/booking/${vehicle.id}?${baseQuery.toString()}`;
 
     const token = getAuthToken();
     if (!token) {
-      const loginParams = new URLSearchParams({ callbackUrl: bookingUrl });
+      const loginParams = new URLSearchParams({ callbackUrl: fallbackBookingUrl });
       router.push(`/login?${loginParams.toString()}`);
       return;
     }
@@ -192,53 +236,98 @@ export default function VehicleDetailsClient({ vehicle }: VehicleDetailsClientPr
         headers.Authorization = `Bearer ${token}`;
       }
 
-      const res = await fetch(`${API_BASE}/api/payments/sslcommerz/init`, {
+      const { pickupIso, returnIso } = toIsoDateRange(
+        pickupDate,
+        pickupTime,
+        returnDate,
+        returnTime,
+        days
+      );
+
+      // Step 1: Create persistent Booking in PostgreSQL via Prisma
+      const bookingRes = await fetch(`${API_BASE}/api/bookings`, {
         method: 'POST',
         headers,
         credentials: 'include',
         body: JSON.stringify({
           vehicleId: vehicle.id,
-          pickupDate,
-          pickupTime,
-          returnDate,
-          returnTime,
-          location,
-          days,
-          baseTotal,
-          serviceFee,
-          insuranceFee,
-          totalAmount: grandTotal,
-          currency: 'BDT',
+          pickupDate: pickupIso,
+          returnDate: returnIso,
+          pickupLocation: location,
+          fees: serviceFee + insuranceFee,
+          deposit: depositAmount,
         }),
       });
 
-      const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      const bookingData = (await bookingRes.json().catch(() => ({}))) as Record<string, unknown>;
 
-      if (res.status === 401) {
-        const loginParams = new URLSearchParams({ callbackUrl: bookingUrl });
+      if (bookingRes.status === 401) {
+        const loginParams = new URLSearchParams({ callbackUrl: fallbackBookingUrl });
         router.push(`/login?${loginParams.toString()}`);
         return;
       }
 
-      if (!res.ok) {
+      if (!bookingRes.ok) {
         const msg =
-          typeof data.message === 'string'
-            ? data.message
+          typeof bookingData.message === 'string'
+            ? bookingData.message
+            : bookingRes.status === 409
+            ? 'Vehicle is already booked for the selected dates.'
+            : 'Failed to create booking.';
+        throw new Error(msg);
+      }
+
+      const bookingId = extractBookingId(bookingData);
+      if (!bookingId) {
+        throw new Error('Booking created, but bookingId was missing in response.');
+      }
+
+      // Step 2: Initialize SSLCommerz payment session using bookingId
+      const payRes = await fetch(`${API_BASE}/api/payments/sslcommerz/init`, {
+        method: 'POST',
+        headers,
+        credentials: 'include',
+        body: JSON.stringify({
+          bookingId,
+          vehicleId: vehicle.id,
+          vehicleName: vehicle.name,
+          pickupDate: pickupIso,
+          pickupTime,
+          returnDate: returnIso,
+          returnTime,
+          location,
+          days,
+          currency: 'BDT',
+        }),
+      });
+
+      const payData = (await payRes.json().catch(() => ({}))) as Record<string, unknown>;
+
+      if (payRes.status === 401) {
+        const loginParams = new URLSearchParams({ callbackUrl: fallbackBookingUrl });
+        router.push(`/login?${loginParams.toString()}`);
+        return;
+      }
+
+      if (!payRes.ok) {
+        const msg =
+          typeof payData.message === 'string'
+            ? payData.message
             : 'SSLCommerz payment initialization failed.';
         throw new Error(msg);
       }
 
-      const gatewayUrl = extractGatewayUrl(data);
+      const gatewayUrl = extractGatewayUrl(payData);
       if (gatewayUrl) {
         window.location.href = gatewayUrl;
         return;
       }
 
-      // Endpoint না থাকলে booking payment page-এ fallback
-      router.push(bookingUrl);
+      baseQuery.set('bookingId', bookingId);
+      router.push(`/booking/${vehicle.id}?${baseQuery.toString()}`);
     } catch (err) {
       setBookingError(
-        err instanceof Error ? err.message : 'Unable to start SSLCommerz payment.'
+        err instanceof Error ? err.message : 'Unable to complete booking & payment.'
       );
     } finally {
       setBookingLoading(false);
@@ -575,7 +664,7 @@ export default function VehicleDetailsClient({ vehicle }: VehicleDetailsClientPr
                 onClick={() => void handleBookNow()}
                 className="w-full rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors cursor-pointer"
               >
-                {bookingLoading ? 'Redirecting to SSLCommerz...' : 'Book Now'}
+                {bookingLoading ? 'Creating Booking & Redirecting...' : 'Book Now'}
               </button>
               <p className="text-center text-[11px] text-slate-400">
                 Secured by SSLCommerz &bull; Free cancellation up to 24h before trip

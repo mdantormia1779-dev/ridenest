@@ -61,7 +61,7 @@ function PaymentFailContent() {
 
   const retryHref = booking?.vehicleId
     ? `/rentcar/${booking.vehicleId}`
-    : '/payment';
+    : '/rentcar';
 
   return (
     <main className="min-h-screen bg-slate-50 py-12 px-4 flex items-center justify-center">
