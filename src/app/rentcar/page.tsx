@@ -1,12 +1,64 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import VehicleCard from '../../Components/Shared/VehicleCard';
-import { FuelType, SeatingOption, Transmission, VehicleCategory, VEHICLES } from '../data/vehicles';
+import type {
+  FuelType,
+  SeatingOption,
+  Transmission,
+  VehicleCategory,
+} from '../data/vehicles';
 
 type SortOption = 'top-rated' | 'price-low' | 'price-high';
 
-const BRANDS = ['Toyota', 'Honda', 'Yamaha', 'Suzuki', 'Ducati'];
+export interface CatalogVehicle {
+  id: string;
+  name: string;
+  brand: string;
+  modelType: string;
+  category: VehicleCategory;
+  pricePerDay: number;
+  rating: number;
+  location: string;
+  transmission: Transmission;
+  fuelType: FuelType;
+  seats: SeatingOption;
+  availableNow: boolean;
+  image?: string;
+  images: string[];
+}
+
+interface RawVehicleItem {
+  id?: string | number;
+  _id?: string | number;
+  title?: string;
+  name?: string;
+  brand?: string;
+  model?: string;
+  modelType?: string;
+  category?: string;
+  pricePerDay?: number;
+  dailyPrice?: number;
+  rating?: number;
+  ratingAvg?: number;
+  location?: string;
+  transmission?: string;
+  fuelType?: string;
+  seats?: number;
+  seatingCapacity?: number;
+  availableNow?: boolean;
+  isAvailable?: boolean;
+  isPublished?: boolean;
+  approvalStatus?: string;
+  status?: string;
+  images?: unknown[];
+  image?: unknown;
+}
+
+const API_BASE =
+  process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, '') || 'http://localhost:5000';
+
+const DEFAULT_BRANDS = ['Toyota', 'Honda', 'Yamaha', 'Suzuki', 'Ducati'];
 const TRANSMISSIONS: Transmission[] = ['Automatic', 'Manual'];
 const FUEL_TYPES: FuelType[] = ['Petrol', 'Hybrid', 'Electric'];
 const SEATING_OPTIONS: SeatingOption[] = [2, 4, 5, 7];
@@ -14,14 +66,99 @@ const SEATING_OPTIONS: SeatingOption[] = [2, 4, 5, 7];
 const toggleItem = <T,>(list: T[], item: T): T[] =>
   list.includes(item) ? list.filter((x) => x !== item) : [...list, item];
 
+function normalizeCategory(raw?: string): VehicleCategory {
+  const val = String(raw || '').toLowerCase();
+  if (val.includes('moto') || val.includes('bike')) return 'motorcycles';
+  return 'cars';
+}
+
+function normalizeTransmission(raw?: string): Transmission {
+  return String(raw || '').toLowerCase() === 'manual' ? 'Manual' : 'Automatic';
+}
+
+function normalizeFuel(raw?: string): FuelType {
+  const val = String(raw || '').toLowerCase();
+  if (val.includes('hybrid')) return 'Hybrid';
+  if (val.includes('electric') || val.includes('ev')) return 'Electric';
+  return 'Petrol';
+}
+
+function normalizeSeats(raw?: number): SeatingOption {
+  if (raw === 2) return 2;
+  if (raw === 4) return 4;
+  if (raw && raw >= 7) return 7;
+  return 5;
+}
+
+function isApprovedVehicle(item: RawVehicleItem): boolean {
+  const approval = String(item.approvalStatus ?? item.status ?? '').toUpperCase();
+  const isApproved = approval === 'APPROVED';
+  const publishedOk =
+    typeof item.isPublished === 'boolean' ? item.isPublished : true;
+  return isApproved && publishedOk;
+}
+
+function sanitizeImageUrls(item: RawVehicleItem): string[] {
+  const list: string[] = [];
+
+  if (Array.isArray(item.images)) {
+    for (const img of item.images) {
+      if (typeof img === 'string') {
+        const trimmed = img.trim();
+        if (trimmed) list.push(trimmed);
+      }
+    }
+  }
+
+  if (typeof item.image === 'string') {
+    const trimmed = item.image.trim();
+    if (trimmed && !list.includes(trimmed)) {
+      list.unshift(trimmed);
+    }
+  }
+
+  return list;
+}
+
+function mapApiVehicle(item: RawVehicleItem): CatalogVehicle {
+  const images = sanitizeImageUrls(item);
+
+  return {
+    id: String(item.id ?? item._id ?? ''),
+    name: item.title || item.name || 'Untitled Vehicle',
+    brand: item.brand || 'Other',
+    modelType: item.model || item.modelType || '',
+    category: normalizeCategory(item.category),
+    pricePerDay: Number(item.dailyPrice ?? item.pricePerDay ?? 0),
+    rating: Number(item.ratingAvg ?? item.rating ?? 0),
+    location: item.location || 'Dhaka',
+    transmission: normalizeTransmission(item.transmission),
+    fuelType: normalizeFuel(item.fuelType),
+    seats: normalizeSeats(item.seats ?? item.seatingCapacity),
+    availableNow:
+      typeof item.availableNow === 'boolean'
+        ? item.availableNow
+        : typeof item.isAvailable === 'boolean'
+        ? item.isAvailable
+        : true,
+    image: images[0],
+    images,
+  };
+}
+
 export default function VehiclesPage() {
+  const [vehicles, setVehicles] = useState<CatalogVehicle[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
+
   const [searchQuery, setSearchQuery] = useState('');
-  const [location, setLocation] = useState('San Francisco, CA');
-  const [dateRange, setDateRange] = useState('Oct 12 - Oct 16');
+  const [location, setLocation] = useState('Dhaka, Bangladesh');
+  const [dateRange, setDateRange] = useState('Dec 28 - Dec 31');
   const [activeCategory, setActiveCategory] = useState<'all' | VehicleCategory>('all');
 
   const [selectedBrands, setSelectedBrands] = useState<string[]>([]);
-  const [maxPrice, setMaxPrice] = useState<number>(250);
+  const [maxPrice, setMaxPrice] = useState<number>(500);
   const [selectedTransmissions, setSelectedTransmissions] = useState<Transmission[]>([]);
   const [selectedFuels, setSelectedFuels] = useState<FuelType[]>([]);
   const [selectedSeats, setSelectedSeats] = useState<SeatingOption[]>([]);
@@ -29,14 +166,109 @@ export default function VehiclesPage() {
   const [sortBy, setSortBy] = useState<SortOption>('top-rated');
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
 
+  useEffect(() => {
+    const controller = new AbortController();
+    let active = true;
+
+    async function run() {
+      try {
+        const res = await fetch(`${API_BASE}/api/vehicles`, {
+          method: 'GET',
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+
+        const data = (await res.json().catch(() => ({}))) as {
+          message?: string;
+          vehicles?: RawVehicleItem[];
+          data?: RawVehicleItem[] | { vehicles?: RawVehicleItem[] };
+        };
+
+        if (!res.ok) {
+          throw new Error(data.message || 'Failed to load vehicles.');
+        }
+
+        const rawList: RawVehicleItem[] = Array.isArray(data.vehicles)
+          ? data.vehicles
+          : Array.isArray(data.data)
+          ? data.data
+          : Array.isArray(data.data?.vehicles)
+          ? data.data.vehicles
+          : [];
+
+        const approved = rawList
+          .filter(isApprovedVehicle)
+          .map(mapApiVehicle)
+          .filter((v) => Boolean(v.id));
+
+        if (!active) return;
+
+        const highestPrice = approved.reduce(
+          (max, v) => Math.max(max, Number(v.pricePerDay || 0)),
+          250
+        );
+
+        setVehicles(approved);
+        setMaxPrice(Math.max(250, Math.ceil(highestPrice / 10) * 10));
+        setError(null);
+      } catch (err) {
+        if (!active) return;
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        setVehicles([]);
+        setError(
+          err instanceof Error ? err.message : 'Unable to fetch approved vehicles.'
+        );
+      } finally {
+        if (active) {
+          setLoading(false);
+        }
+      }
+    }
+
+    void run();
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [reloadTick]);
+
+  const handleRetry = () => {
+    setLoading(true);
+    setError(null);
+    setReloadTick((prev) => prev + 1);
+  };
+
+  const brandOptions = useMemo(() => {
+    const fromApi = vehicles
+      .map((v) => v.brand)
+      .filter((b): b is string => Boolean(b && b !== 'Other'));
+    return Array.from(new Set([...DEFAULT_BRANDS, ...fromApi]));
+  }, [vehicles]);
+
+  const priceSliderMax = useMemo(() => {
+    const highest = vehicles.reduce(
+      (max, v) => Math.max(max, Number(v.pricePerDay || 0)),
+      250
+    );
+    return Math.max(250, Math.ceil(highest / 10) * 10);
+  }, [vehicles]);
+
   const filteredVehicles = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
 
-    const list = VEHICLES.filter((v) => {
+    const list = vehicles.filter((v) => {
       if (activeCategory !== 'all' && v.category !== activeCategory) return false;
-      if (q && !`${v.name} ${v.brand} ${v.modelType}`.toLowerCase().includes(q)) return false;
+      if (
+        q &&
+        !`${v.name} ${v.brand} ${v.modelType} ${v.location}`
+          .toLowerCase()
+          .includes(q)
+      ) {
+        return false;
+      }
       if (selectedBrands.length > 0 && !selectedBrands.includes(v.brand)) return false;
-      if (v.pricePerDay > maxPrice) return false;
+      if (Number(v.pricePerDay ?? 0) > maxPrice) return false;
       if (
         selectedTransmissions.length > 0 &&
         !selectedTransmissions.includes(v.transmission)
@@ -49,10 +281,15 @@ export default function VehiclesPage() {
       return true;
     });
 
-    if (sortBy === 'price-low') return [...list].sort((a, b) => a.pricePerDay - b.pricePerDay);
-    if (sortBy === 'price-high') return [...list].sort((a, b) => b.pricePerDay - a.pricePerDay);
-    return [...list].sort((a, b) => b.rating - a.rating);
+    if (sortBy === 'price-low') {
+      return [...list].sort((a, b) => a.pricePerDay - b.pricePerDay);
+    }
+    if (sortBy === 'price-high') {
+      return [...list].sort((a, b) => b.pricePerDay - a.pricePerDay);
+    }
+    return [...list].sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
   }, [
+    vehicles,
     searchQuery,
     activeCategory,
     selectedBrands,
@@ -68,7 +305,7 @@ export default function VehiclesPage() {
     setSearchQuery('');
     setActiveCategory('all');
     setSelectedBrands([]);
-    setMaxPrice(250);
+    setMaxPrice(priceSliderMax);
     setSelectedTransmissions([]);
     setSelectedFuels([]);
     setSelectedSeats([]);
@@ -93,8 +330,11 @@ export default function VehiclesPage() {
       <div className="border-t border-slate-100 pt-4">
         <h3 className="text-xs font-semibold text-slate-800 mb-2.5">Brand</h3>
         <div className="space-y-2">
-          {BRANDS.map((brand) => (
-            <label key={brand} className="flex items-center gap-2.5 text-xs text-slate-600 cursor-pointer">
+          {brandOptions.map((brand) => (
+            <label
+              key={brand}
+              className="flex items-center gap-2.5 text-xs text-slate-600 cursor-pointer"
+            >
               <input
                 type="checkbox"
                 checked={selectedBrands.includes(brand)}
@@ -111,14 +351,16 @@ export default function VehiclesPage() {
       <div className="border-t border-slate-100 pt-4">
         <div className="flex items-center justify-between mb-2">
           <h3 className="text-xs font-semibold text-slate-800">Daily Price</h3>
-          <span className="text-[11px] font-medium text-slate-500">$15 - ${maxPrice}+</span>
+          <span className="text-[11px] font-medium text-slate-500">
+            Up to ${maxPrice}
+          </span>
         </div>
         <input
           type="range"
-          min={30}
-          max={250}
+          min={15}
+          max={priceSliderMax}
           step={5}
-          value={maxPrice}
+          value={Math.min(maxPrice, priceSliderMax)}
           onChange={(e) => setMaxPrice(Number(e.target.value))}
           className="w-full accent-blue-600 cursor-pointer"
           aria-label="Maximum daily price"
@@ -127,14 +369,21 @@ export default function VehiclesPage() {
 
       {/* Transmission */}
       <div className="border-t border-slate-100 pt-4">
-        <h3 className="text-xs font-semibold text-slate-800 mb-2.5">Transmission</h3>
+        <h3 className="text-xs font-semibold text-slate-800 mb-2.5">
+          Transmission
+        </h3>
         <div className="space-y-2">
           {TRANSMISSIONS.map((mode) => (
-            <label key={mode} className="flex items-center gap-2.5 text-xs text-slate-600 cursor-pointer">
+            <label
+              key={mode}
+              className="flex items-center gap-2.5 text-xs text-slate-600 cursor-pointer"
+            >
               <input
                 type="checkbox"
                 checked={selectedTransmissions.includes(mode)}
-                onChange={() => setSelectedTransmissions((prev) => toggleItem(prev, mode))}
+                onChange={() =>
+                  setSelectedTransmissions((prev) => toggleItem(prev, mode))
+                }
                 className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
               />
               <span>{mode}</span>
@@ -148,7 +397,10 @@ export default function VehiclesPage() {
         <h3 className="text-xs font-semibold text-slate-800 mb-2.5">Fuel Type</h3>
         <div className="space-y-2">
           {FUEL_TYPES.map((fuel) => (
-            <label key={fuel} className="flex items-center gap-2.5 text-xs text-slate-600 cursor-pointer">
+            <label
+              key={fuel}
+              className="flex items-center gap-2.5 text-xs text-slate-600 cursor-pointer"
+            >
               <input
                 type="checkbox"
                 checked={selectedFuels.includes(fuel)}
@@ -166,14 +418,19 @@ export default function VehiclesPage() {
         <h3 className="text-xs font-semibold text-slate-800 mb-2.5">Seating</h3>
         <div className="space-y-2">
           {SEATING_OPTIONS.map((seat) => (
-            <label key={seat} className="flex items-center gap-2.5 text-xs text-slate-600 cursor-pointer">
+            <label
+              key={seat}
+              className="flex items-center gap-2.5 text-xs text-slate-600 cursor-pointer"
+            >
               <input
                 type="checkbox"
                 checked={selectedSeats.includes(seat)}
                 onChange={() => setSelectedSeats((prev) => toggleItem(prev, seat))}
                 className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
               />
-              <span>{seat === 7 ? '7+ Seats' : seat === 2 ? '2' : `${seat} Seats`}</span>
+              <span>
+                {seat === 7 ? '7+ Seats' : seat === 2 ? '2' : `${seat} Seats`}
+              </span>
             </label>
           ))}
         </div>
@@ -308,8 +565,11 @@ export default function VehiclesPage() {
           <section className="lg:col-span-9">
             <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
               <h1 className="text-base sm:text-lg font-bold text-slate-900">
-                {filteredVehicles.length} Vehicles Available in{' '}
-                {location.split(',')[0] || 'San Francisco'}
+                {loading
+                  ? 'Loading approved vehicles...'
+                  : `${filteredVehicles.length} Approved Vehicles Available in ${
+                      location.split(',')[0] || 'Dhaka'
+                    }`}
               </h1>
 
               <div className="flex items-center gap-2">
@@ -329,13 +589,33 @@ export default function VehiclesPage() {
               </div>
             </div>
 
-            {filteredVehicles.length === 0 ? (
+            {loading ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {Array.from({ length: 4 }).map((_, idx) => (
+                  <div
+                    key={idx}
+                    className="h-72 rounded-xl bg-white border border-slate-200/80 animate-pulse"
+                  />
+                ))}
+              </div>
+            ) : error ? (
+              <div className="bg-white rounded-xl border border-rose-200 p-10 text-center">
+                <p className="text-sm font-semibold text-rose-700">{error}</p>
+                <button
+                  type="button"
+                  onClick={handleRetry}
+                  className="mt-4 inline-flex items-center rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 cursor-pointer"
+                >
+                  Retry
+                </button>
+              </div>
+            ) : filteredVehicles.length === 0 ? (
               <div className="bg-white rounded-xl border border-slate-200/80 p-10 text-center">
                 <p className="text-sm font-semibold text-slate-900">
-                  No matching vehicles found
+                  No approved vehicles found
                 </p>
                 <p className="text-xs text-slate-500 mt-1">
-                  Try clearing a few filters or increasing the daily price limit.
+                  Try clearing a few filters or check back once new listings are approved.
                 </p>
                 <button
                   type="button"

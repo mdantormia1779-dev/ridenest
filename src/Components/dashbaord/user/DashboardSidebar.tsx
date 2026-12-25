@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import React, { useMemo, useState } from 'react';
+import React, { useState, useSyncExternalStore } from 'react';
 import { clearAuthSession, getStoredUser } from '@/lib/auth-storage';
 
 const DASHBOARD_BASE = '/dashboard/customer';
@@ -20,19 +20,61 @@ const NAV_ITEMS = [
   { label: 'Settings', href: `${DASHBOARD_BASE}/settings`, icon: '⚙' },
 ];
 
+const FALLBACK_USER = { name: 'Alex Rivera' };
+let cachedUserKey = '';
+let cachedUserSnapshot: { name?: string } | null = null;
+
+function getClientUserSnapshot() {
+  const stored = getStoredUser();
+  const nextName = stored?.name?.trim() || '';
+  if (nextName === cachedUserKey && cachedUserSnapshot) {
+    return cachedUserSnapshot;
+  }
+  cachedUserKey = nextName;
+  cachedUserSnapshot = stored ?? FALLBACK_USER;
+  return cachedUserSnapshot;
+}
+
+function getServerUserSnapshot() {
+  return FALLBACK_USER;
+}
+
+function subscribeStoredUser(onStoreChange: () => void) {
+  if (typeof window === 'undefined') return () => {};
+
+  const handleStorage = () => {
+    cachedUserKey = '';
+    cachedUserSnapshot = null;
+    onStoreChange();
+  };
+
+  window.addEventListener('storage', handleStorage);
+  window.addEventListener('ridenest-auth-change', handleStorage);
+  return () => {
+    window.removeEventListener('storage', handleStorage);
+    window.removeEventListener('ridenest-auth-change', handleStorage);
+  };
+}
+
 export default function DashboardSidebar() {
   const pathname = usePathname();
   const router = useRouter();
   const [mobileOpen, setMobileOpen] = useState(false);
 
-  const storedUser = useMemo(() => getStoredUser(), []);
-  const displayName = storedUser?.name || 'Alex Rivera';
-  const initials = displayName
-    .split(' ')
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((part) => part[0]?.toUpperCase())
-    .join('') || 'AR';
+  const storedUser = useSyncExternalStore(
+    subscribeStoredUser,
+    getClientUserSnapshot,
+    getServerUserSnapshot
+  );
+
+  const displayName = storedUser?.name?.trim() || 'Alex Rivera';
+  const initials =
+    displayName
+      .split(' ')
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((part) => part[0]?.toUpperCase())
+      .join('') || 'AR';
 
   const isActive = (href: string) => {
     if (href === DASHBOARD_BASE) {
@@ -47,6 +89,7 @@ export default function DashboardSidebar() {
   const handleLogout = () => {
     clearAuthSession();
     sessionStorage.clear();
+    window.dispatchEvent(new Event('ridenest-auth-change'));
     setMobileOpen(false);
     router.replace('/login');
     router.refresh();

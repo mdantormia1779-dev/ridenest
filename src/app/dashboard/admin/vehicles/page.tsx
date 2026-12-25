@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Image from "next/image";
 import {
   Search,
@@ -18,121 +18,69 @@ import {
   Fuel,
   Gauge,
   DollarSign,
+  Loader2,
+  RefreshCw,
 } from "lucide-react";
+import { getStoredToken } from "@/lib/auth-storage";
+import {
+  fetchAdminVehicles,
+  updateAdminVehicleStatusApi,
+  deleteAdminVehicleApi,
+} from "@/services/vehicles.service";
 
 type ApprovalStatus = "Pending" | "Approved" | "Rejected";
 type StatusFilter = "ALL" | ApprovalStatus;
+
+interface RawAdminVehicle {
+  id: string;
+  title?: string;
+  name?: string;
+  brand?: string;
+  model?: string;
+  category?: string;
+  registrationNo?: string;
+  plateNumber?: string;
+  location?: string;
+  city?: string;
+  dailyPrice?: number;
+  seats?: number;
+  transmission?: string;
+  fuelType?: string;
+  approvalStatus?: string;
+  status?: string;
+  images?: string[];
+  image?: string;
+  createdAt?: string;
+  submittedAt?: string;
+  totalTrips?: number;
+  owner?: {
+    id?: string;
+    name?: string;
+    email?: string;
+  };
+  ownerName?: string;
+}
 
 interface VehicleRecord {
   id: string;
   name: string;
   brand: string;
-  category: "SUV" | "Sedan" | "EV" | "Hatchback";
+  category: string;
   ownerName: string;
   plateNumber: string;
   city: string;
   dailyPrice: number;
   seats: number;
-  transmission: "Automatic" | "Manual";
-  fuel: "EV" | "Hybrid" | "Petrol";
+  transmission: string;
+  fuel: string;
   totalTrips: number;
   status: ApprovalStatus;
   image: string;
   submittedAt: string;
 }
 
-const INITIAL_VEHICLES: VehicleRecord[] = [
-  {
-    id: "VEH-301",
-    name: "Tesla Model 3 Long Range",
-    brand: "Tesla",
-    category: "EV",
-    ownerName: "Alex Mercer",
-    plateNumber: "DHA-GA-44-1920",
-    city: "Dhaka",
-    dailyPrice: 95,
-    seats: 5,
-    transmission: "Automatic",
-    fuel: "EV",
-    totalTrips: 42,
-    status: "Approved",
-    image:
-      "https://images.unsplash.com/photo-1560958089-b8a1929cea89?w=600&q=80",
-    submittedAt: "2026-10-12",
-  },
-  {
-    id: "VEH-302",
-    name: "Toyota Corolla Cross Hybrid",
-    brand: "Toyota",
-    category: "SUV",
-    ownerName: "Mahmudul Hasan",
-    plateNumber: "DHA-GHA-21-8841",
-    city: "Dhaka",
-    dailyPrice: 65,
-    seats: 5,
-    transmission: "Automatic",
-    fuel: "Hybrid",
-    totalTrips: 0,
-    status: "Pending",
-    image:
-      "https://images.unsplash.com/photo-1619767886558-efdc259cde1a?w=600&q=80",
-    submittedAt: "2026-12-21",
-  },
-  {
-    id: "VEH-303",
-    name: "BMW X5 xDrive40i",
-    brand: "BMW",
-    category: "SUV",
-    ownerName: "Nusrat Jahan",
-    plateNumber: "CTG-GA-11-3092",
-    city: "Chattogram",
-    dailyPrice: 120,
-    seats: 7,
-    transmission: "Automatic",
-    fuel: "Petrol",
-    totalTrips: 19,
-    status: "Approved",
-    image:
-      "https://images.unsplash.com/photo-1555215695-3004980ad54e?w=600&q=80",
-    submittedAt: "2026-11-03",
-  },
-  {
-    id: "VEH-304",
-    name: "Honda Civic RS Turbo",
-    brand: "Honda",
-    category: "Sedan",
-    ownerName: "Farhan Kabir",
-    plateNumber: "SYL-KA-14-5521",
-    city: "Sylhet",
-    dailyPrice: 55,
-    seats: 5,
-    transmission: "Automatic",
-    fuel: "Petrol",
-    totalTrips: 0,
-    status: "Pending",
-    image:
-      "https://images.unsplash.com/photo-1590362891991-f776e747a588?w=600&q=80",
-    submittedAt: "2026-12-22",
-  },
-  {
-    id: "VEH-305",
-    name: "Hyundai Tucson 2024",
-    brand: "Hyundai",
-    category: "SUV",
-    ownerName: "Kamrul Islam",
-    plateNumber: "RAJ-GA-09-7731",
-    city: "Rajshahi",
-    dailyPrice: 70,
-    seats: 5,
-    transmission: "Automatic",
-    fuel: "Petrol",
-    totalTrips: 3,
-    status: "Rejected",
-    image:
-      "https://images.unsplash.com/photo-1549317661-bd32c8ce0db2?w=600&q=80",
-    submittedAt: "2026-12-02",
-  },
-];
+const FALLBACK_IMAGE =
+  "https://images.unsplash.com/photo-1560958089-b8a1929cea89?w=600&q=80";
 
 const STATUS_STYLE: Record<ApprovalStatus, string> = {
   Approved: "bg-emerald-500/10 text-emerald-700 ring-1 ring-emerald-600/20",
@@ -140,12 +88,56 @@ const STATUS_STYLE: Record<ApprovalStatus, string> = {
   Rejected: "bg-rose-500/10 text-rose-700 ring-1 ring-rose-600/20",
 };
 
+function normalizeApprovalStatus(raw?: string): ApprovalStatus {
+  const val = String(raw || "").toUpperCase();
+  if (val === "APPROVED") return "Approved";
+  if (val === "REJECTED") return "Rejected";
+  return "Pending";
+}
+
+function toApiStatus(status: ApprovalStatus): "PENDING" | "APPROVED" | "REJECTED" {
+  if (status === "Approved") return "APPROVED";
+  if (status === "Rejected") return "REJECTED";
+  return "PENDING";
+}
+
+function mapAdminVehicle(raw: RawAdminVehicle): VehicleRecord {
+  const images = Array.isArray(raw.images) ? raw.images.filter(Boolean) : [];
+  const submitted = raw.createdAt || raw.submittedAt || "";
+
+  return {
+    id: raw.id,
+    name: raw.title || raw.name || "Untitled Vehicle",
+    brand: raw.brand || "",
+    category: raw.category || "SEDAN",
+    ownerName: raw.owner?.name || raw.ownerName || "Unknown Owner",
+    plateNumber: raw.registrationNo || raw.plateNumber || "—",
+    city: raw.location || raw.city || "—",
+    dailyPrice: Number(raw.dailyPrice ?? 0),
+    seats: Number(raw.seats ?? 5),
+    transmission: raw.transmission || "Automatic",
+    fuel: raw.fuelType || "Petrol",
+    totalTrips: Number(raw.totalTrips ?? 0),
+    status: normalizeApprovalStatus(raw.approvalStatus ?? raw.status),
+    image: images[0] || raw.image || FALLBACK_IMAGE,
+    submittedAt: submitted ? submitted.slice(0, 10) : "—",
+  };
+}
+
 export default function AdminVehiclesPage() {
-  const [vehicles, setVehicles] = useState<VehicleRecord[]>(INITIAL_VEHICLES);
+  const [vehicles, setVehicles] = useState<VehicleRecord[]>([]);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("ALL");
   const [selected, setSelected] = useState<VehicleRecord | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<VehicleRecord | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [feedback, setFeedback] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -156,6 +148,76 @@ export default function AdminVehiclesPage() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  useEffect(() => {
+    let ignore = false;
+
+    const loadInitial = async () => {
+      const token = getStoredToken();
+      if (!token) {
+        if (!ignore) {
+          setLoading(false);
+          setFeedback({
+            type: "error",
+            text: "Admin session missing. Please sign in again.",
+          });
+        }
+        return;
+      }
+
+      try {
+        const list = (await fetchAdminVehicles(token)) as RawAdminVehicle[];
+        if (!ignore) {
+          setVehicles(list.map(mapAdminVehicle));
+          setFeedback(null);
+        }
+      } catch (err) {
+        if (!ignore) {
+          setFeedback({
+            type: "error",
+            text:
+              err instanceof Error ? err.message : "Failed to load vehicles.",
+          });
+        }
+      } finally {
+        if (!ignore) {
+          setLoading(false);
+        }
+      }
+    };
+
+    void loadInitial();
+
+    return () => {
+      ignore = true;
+    };
+  }, []);
+
+  const handleRefresh = useCallback(async () => {
+    const token = getStoredToken();
+    if (!token) {
+      setFeedback({
+        type: "error",
+        text: "Admin session missing. Please sign in again.",
+      });
+      return;
+    }
+
+    setRefreshing(true);
+    try {
+      const list = (await fetchAdminVehicles(token)) as RawAdminVehicle[];
+      setVehicles(list.map(mapAdminVehicle));
+      setFeedback(null);
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text:
+          err instanceof Error ? err.message : "Failed to refresh vehicles.",
+      });
+    } finally {
+      setRefreshing(false);
+    }
   }, []);
 
   const filteredVehicles = useMemo(() => {
@@ -181,24 +243,93 @@ export default function AdminVehiclesPage() {
     return { total, approved, pending, rejected };
   }, [vehicles]);
 
-  const updateStatus = (id: string, status: ApprovalStatus) => {
-    setVehicles((prev) =>
-      prev.map((v) => (v.id === id ? { ...v, status } : v))
-    );
-    if (selected?.id === id) {
-      setSelected((prev) => (prev ? { ...prev, status } : null));
+  const updateStatus = async (id: string, status: ApprovalStatus) => {
+    const token = getStoredToken();
+    if (!token) {
+      setFeedback({
+        type: "error",
+        text: "Admin session missing. Please sign in again.",
+      });
+      return;
+    }
+
+    setBusyId(id);
+    setFeedback(null);
+
+    try {
+      const updated = (await updateAdminVehicleStatusApi(
+        token,
+        id,
+        toApiStatus(status)
+      )) as RawAdminVehicle;
+
+      const nextStatus = normalizeApprovalStatus(
+        updated?.approvalStatus ?? updated?.status ?? toApiStatus(status)
+      );
+
+      setVehicles((prev) =>
+        prev.map((v) => (v.id === id ? { ...v, status: nextStatus } : v))
+      );
+      if (selected?.id === id) {
+        setSelected((prev) => (prev ? { ...prev, status: nextStatus } : null));
+      }
+      setFeedback({
+        type: "success",
+        text: `Vehicle marked as ${nextStatus}.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text:
+          err instanceof Error
+            ? err.message
+            : "Failed to update vehicle status.",
+      });
+    } finally {
+      setBusyId(null);
     }
   };
 
-  const confirmDelete = () => {
-    if (!deleteTarget) return;
-    const targetId = deleteTarget.id;
+  const confirmDelete = async () => {
+  if (!deleteTarget) return;
+  const token = getStoredToken();
+  if (!token) {
+    setFeedback({
+      type: "error",
+      text: "Admin session missing. Please sign in again.",
+    });
+    setDeleteTarget(null);
+    return;
+  }
+
+  const targetId = deleteTarget.id;
+  setDeleting(true);
+  setBusyId(targetId);
+  setFeedback(null);
+
+  try {
+    await deleteAdminVehicleApi(token, targetId);
     setVehicles((prev) => prev.filter((v) => v.id !== targetId));
     if (selected?.id === targetId) {
       setSelected(null);
     }
     setDeleteTarget(null);
-  };
+    window.dispatchEvent(new Event("ridenest:vehicles-updated"));
+    setFeedback({
+      type: "success",
+      text: "Vehicle deleted permanently.",
+    });
+  } catch (err) {
+    setFeedback({
+      type: "error",
+      text:
+        err instanceof Error ? err.message : "Failed to delete vehicle.",
+    });
+  } finally {
+    setDeleting(false);
+    setBusyId(null);
+  }
+};
 
   const handleExportCSV = () => {
     const headers = [
@@ -232,7 +363,7 @@ export default function AdminVehiclesPage() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "driveshare-vehicles.csv";
+    a.download = "ridenest-admin-vehicles.csv";
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -282,20 +413,48 @@ export default function AdminVehiclesPage() {
             </span>
           </div>
           <p className="text-xs text-slate-500">
-            Review, approve, reject, or manage all listed vehicles across DriveShare.
+            Review, approve, reject, or manage all listed vehicles across RideNest.
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleExportCSV}
-          disabled={filteredVehicles.length === 0}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-2xs hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
-        >
-          <Download className="w-3.5 h-3.5 text-slate-500" />
-          Export CSV
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void handleRefresh()}
+            disabled={refreshing || loading}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 shadow-2xs hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+          >
+            <RefreshCw
+              className={`w-3.5 h-3.5 text-slate-500 ${
+                refreshing ? "animate-spin" : ""
+              }`}
+            />
+            Refresh
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportCSV}
+            disabled={filteredVehicles.length === 0}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-2xs hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5 text-slate-500" />
+            Export CSV
+          </button>
+        </div>
       </div>
+
+      {feedback && (
+        <div
+          className={`rounded-xl border px-4 py-2 text-xs font-semibold shrink-0 ${
+            feedback.type === "error"
+              ? "border-rose-200 bg-rose-50 text-rose-700"
+              : "border-emerald-200 bg-emerald-50 text-emerald-800"
+          }`}
+        >
+          {feedback.text}
+        </div>
+      )}
 
       {/* Summary Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 shrink-0">
@@ -304,7 +463,9 @@ export default function AdminVehiclesPage() {
             key={label}
             className="relative overflow-hidden bg-white rounded-2xl border border-slate-200/90 px-4 py-3 shadow-2xs"
           >
-            <span className={`absolute inset-x-0 top-0 h-0.5 bg-linear-to-r ${bar}`} />
+            <span
+              className={`absolute inset-x-0 top-0 h-0.5 bg-linear-to-r ${bar}`}
+            />
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 truncate">
@@ -370,97 +531,119 @@ export default function AdminVehiclesPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filteredVehicles.map((v) => (
-                <tr key={v.id} className="hover:bg-blue-50/35 transition-colors">
-                  <td className="px-4 py-2.5">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div className="relative w-12 h-9 rounded-lg overflow-hidden border border-slate-200 shrink-0 bg-slate-100">
-                        <Image
-                          src={v.image}
-                          alt={v.name}
-                          fill
-                          sizes="48px"
-                          className="object-cover"
-                        />
-                      </div>
-                      <div className="min-w-0">
-                        <p className="font-semibold text-slate-900 truncate">
-                          {v.name}
-                        </p>
-                        <p className="text-[11px] text-slate-400 truncate">
-                          {v.id} • {v.category} • {v.fuel}
-                        </p>
-                      </div>
-                    </div>
-                  </td>
-                  <td className="px-4 py-2.5 text-slate-700 font-medium hidden md:table-cell whitespace-nowrap">
-                    {v.ownerName}
-                  </td>
-                  <td className="px-4 py-2.5 hidden lg:table-cell whitespace-nowrap">
-                    <p className="font-mono text-[11px] text-slate-700">
-                      {v.plateNumber}
-                    </p>
-                    <p className="text-[11px] text-slate-400">{v.city}</p>
-                  </td>
-                  <td className="px-4 py-2.5 text-right font-semibold text-slate-900 tabular-nums whitespace-nowrap">
-                    ${v.dailyPrice}/day
-                  </td>
-                  <td className="px-4 py-2.5 whitespace-nowrap">
-                    <span
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold ${
-                        STATUS_STYLE[v.status]
-                      }`}
-                    >
-                      <span className="w-1.5 h-1.5 rounded-full bg-current" />
-                      {v.status}
+              {loading ? (
+                <tr>
+                  <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
+                    <span className="inline-flex items-center gap-2">
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      Loading vehicles...
                     </span>
                   </td>
-                  <td className="px-4 py-2.5 text-right whitespace-nowrap">
-                    <div className="inline-flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setSelected(v)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-semibold text-slate-700 hover:border-blue-300 hover:text-blue-600 cursor-pointer"
-                      >
-                        <Eye className="w-3 h-3" />
-                        View
-                      </button>
-
-                      {v.status !== "Approved" && (
-                        <button
-                          type="button"
-                          onClick={() => updateStatus(v.id, "Approved")}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-semibold hover:bg-emerald-700 cursor-pointer"
-                        >
-                          Approve
-                        </button>
-                      )}
-
-                      {v.status === "Pending" && (
-                        <button
-                          type="button"
-                          onClick={() => updateStatus(v.id, "Rejected")}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 text-[11px] font-semibold hover:bg-rose-100 cursor-pointer"
-                        >
-                          Reject
-                        </button>
-                      )}
-
-                      <button
-                        type="button"
-                        onClick={() => setDeleteTarget(v)}
-                        title="Delete vehicle"
-                        aria-label={`Delete ${v.name}`}
-                        className="inline-flex items-center justify-center p-1.5 rounded-lg border border-slate-200 bg-white text-slate-500 hover:border-rose-300 hover:bg-rose-50 hover:text-rose-600 transition-colors cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </td>
                 </tr>
-              ))}
+              ) : (
+                filteredVehicles.map((v) => {
+                  const isBusy = busyId === v.id;
+                  return (
+                    <tr
+                      key={v.id}
+                      className="hover:bg-blue-50/35 transition-colors"
+                    >
+                      <td className="px-4 py-2.5">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="relative w-12 h-9 rounded-lg overflow-hidden border border-slate-200 shrink-0 bg-slate-100">
+                            <Image
+                              src={v.image}
+                              alt={v.name}
+                              fill
+                              sizes="48px"
+                              unoptimized
+                              className="object-cover"
+                            />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="font-semibold text-slate-900 truncate">
+                              {v.name}
+                            </p>
+                            <p className="text-[11px] text-slate-400 truncate">
+                              {v.id} • {v.category} • {v.fuel}
+                            </p>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="px-4 py-2.5 text-slate-700 font-medium hidden md:table-cell whitespace-nowrap">
+                        {v.ownerName}
+                      </td>
+                      <td className="px-4 py-2.5 hidden lg:table-cell whitespace-nowrap">
+                        <p className="font-mono text-[11px] text-slate-700">
+                          {v.plateNumber}
+                        </p>
+                        <p className="text-[11px] text-slate-400">{v.city}</p>
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-semibold text-slate-900 tabular-nums whitespace-nowrap">
+                        ${v.dailyPrice}/day
+                      </td>
+                      <td className="px-4 py-2.5 whitespace-nowrap">
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                            STATUS_STYLE[v.status]
+                          }`}
+                        >
+                          <span className="w-1.5 h-1.5 rounded-full bg-current" />
+                          {v.status}
+                        </span>
+                      </td>
+                      <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setSelected(v)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-semibold text-slate-700 hover:border-blue-300 hover:text-blue-600 cursor-pointer"
+                          >
+                            <Eye className="w-3 h-3" />
+                            View
+                          </button>
 
-              {filteredVehicles.length === 0 && (
+                          {v.status !== "Approved" && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void updateStatus(v.id, "Approved")}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-semibold hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                            >
+                              {isBusy && <Loader2 className="w-3 h-3 animate-spin" />}
+                              Approve
+                            </button>
+                          )}
+
+                          {v.status === "Pending" && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void updateStatus(v.id, "Rejected")}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 text-[11px] font-semibold hover:bg-rose-100 disabled:opacity-50 cursor-pointer"
+                            >
+                              Reject
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => setDeleteTarget(v)}
+                            title="Delete vehicle"
+                            aria-label={`Delete ${v.name}`}
+                            className="inline-flex items-center justify-center p-1.5 rounded-lg border border-slate-200 bg-white text-slate-500 hover:border-rose-300 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50 transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+
+              {!loading && filteredVehicles.length === 0 && (
                 <tr>
                   <td
                     colSpan={6}
@@ -491,6 +674,7 @@ export default function AdminVehiclesPage() {
                 alt={selected.name}
                 fill
                 sizes="(max-width: 768px) 100vw, 448px"
+                unoptimized
                 className="object-cover"
               />
               <button
@@ -521,7 +705,7 @@ export default function AdminVehiclesPage() {
                     <span className="font-medium text-slate-700">
                       {selected.ownerName}
                     </span>{" "}
-                    • <span className="font-mono">{selected.plateNumber}</span>
+                    - <span className="font-mono">{selected.plateNumber}</span>
                   </p>
                 </div>
                 <p className="text-sm font-bold text-blue-600 tabular-nums shrink-0 inline-flex items-center">
@@ -552,8 +736,9 @@ export default function AdminVehiclesPage() {
               <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100">
                 <button
                   type="button"
+                  disabled={busyId === selected.id}
                   onClick={() => setDeleteTarget(selected)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 text-xs font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 cursor-pointer"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   Delete
@@ -563,8 +748,9 @@ export default function AdminVehiclesPage() {
                   {selected.status !== "Rejected" && (
                     <button
                       type="button"
-                      onClick={() => updateStatus(selected.id, "Rejected")}
-                      className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      disabled={busyId === selected.id}
+                      onClick={() => void updateStatus(selected.id, "Rejected")}
+                      className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
                     >
                       Reject
                     </button>
@@ -572,8 +758,9 @@ export default function AdminVehiclesPage() {
                   {selected.status !== "Approved" && (
                     <button
                       type="button"
-                      onClick={() => updateStatus(selected.id, "Approved")}
-                      className="px-3.5 py-2 rounded-xl bg-emerald-600 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+                      disabled={busyId === selected.id}
+                      onClick={() => void updateStatus(selected.id, "Approved")}
+                      className="px-3.5 py-2 rounded-xl bg-emerald-600 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
                     >
                       Approve Vehicle
                     </button>
@@ -629,6 +816,7 @@ export default function AdminVehiclesPage() {
                     alt={deleteTarget.name}
                     fill
                     sizes="56px"
+                    unoptimized
                     className="object-cover"
                   />
                 </div>
@@ -649,25 +837,28 @@ export default function AdminVehiclesPage() {
 
               <p className="text-xs text-slate-600 leading-relaxed">
                 Removing this vehicle will permanently delete the listing from{" "}
-                <span className="font-semibold text-slate-800">DriveShare</span>{" "}
+                <span className="font-semibold text-slate-800">RideNest</span>{" "}
                 search results and fleet records.
               </p>
 
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
                 <button
                   type="button"
+                  disabled={deleting}
                   onClick={() => setDeleteTarget(null)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="button"
-                  onClick={confirmDelete}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 text-xs font-semibold text-white shadow-xs hover:bg-rose-700 transition-colors cursor-pointer"
+                  disabled={deleting}
+                  onClick={() => void confirmDelete()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 text-xs font-semibold text-white shadow-xs hover:bg-rose-700 disabled:opacity-50 transition-colors cursor-pointer"
                 >
+                  {deleting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   <Trash2 className="w-3.5 h-3.5" />
-                  Yes, Delete
+                  {deleting ? "Deleting..." : "Yes, Delete"}
                 </button>
               </div>
             </div>

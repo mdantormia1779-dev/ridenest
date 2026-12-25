@@ -4,30 +4,23 @@ import { Vehicle } from '@/app/data/vehicles';
 import Image from 'next/image';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 
 interface VehicleDetailsClientProps {
   vehicle: Vehicle;
 }
 
-const REVIEWS = [
-  {
-    id: 1,
-    name: 'Sarah M.',
-    time: '3 weeks ago',
-    rating: 5,
-    comment: 'Super clean and very easy pickup process. Would definitely book again!',
-    avatar: 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&w=160&q=80',
-  },
-  {
-    id: 2,
-    name: 'Daniel R.',
-    time: '1 month ago',
-    rating: 5,
-    comment: 'Host was responsive and helpful from start to finish. Smooth experience.',
-    avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=160&q=80',
-  },
-];
+interface NormalizedReview {
+  id: string;
+  name: string;
+  time: string;
+  rating: number;
+  comment: string;
+  avatar?: string;
+}
+
+const API_BASE =
+  process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, '') || 'http://localhost:5000';
 
 const StarIcon = () => (
   <svg className="w-3.5 h-3.5 text-amber-400 fill-current" viewBox="0 0 20 20" aria-hidden="true">
@@ -35,14 +28,132 @@ const StarIcon = () => (
   </svg>
 );
 
+function parseReviews(rawReviews: unknown): NormalizedReview[] {
+  if (!Array.isArray(rawReviews)) return [];
+
+  return rawReviews.flatMap((item, idx) => {
+    if (!item || typeof item !== 'object') return [];
+    const r = item as Record<string, unknown>;
+    const comment = typeof r.comment === 'string' ? r.comment.trim() : '';
+    if (!comment) return [];
+
+    const ratingNum = Number(r.rating ?? 5);
+    const clampedRating = Number.isFinite(ratingNum)
+      ? Math.max(1, Math.min(5, Math.round(ratingNum)))
+      : 5;
+
+    const avatar =
+      typeof r.avatar === 'string' && r.avatar.trim()
+        ? r.avatar.trim()
+        : undefined;
+
+    const review: NormalizedReview = {
+      id: String(r.id ?? r._id ?? idx),
+      name:
+        typeof r.name === 'string' && r.name.trim()
+          ? r.name.trim()
+          : 'Verified Renter',
+      time:
+        typeof r.time === 'string' && r.time.trim()
+          ? r.time.trim()
+          : 'Recent trip',
+      rating: clampedRating,
+      comment,
+      ...(avatar ? { avatar } : {}),
+    };
+
+    return [review];
+  });
+}
+
+function getAuthToken(): string | null {
+  if (typeof window === 'undefined') return null;
+
+  const tokenKeys = ['token', 'accessToken', 'authToken', 'ridenest_token'];
+  for (const key of tokenKeys) {
+    const val = window.localStorage.getItem(key);
+    if (val && val.trim() && val !== 'null' && val !== 'undefined') {
+      return val.trim();
+    }
+  }
+
+  for (const key of ['user', 'currentUser', 'authUser']) {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) continue;
+    try {
+      const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+      if (parsed && typeof parsed.token === 'string' && parsed.token.trim()) {
+        return parsed.token.trim();
+      }
+      if (parsed && (parsed.id || parsed._id || parsed.email)) {
+        return 'cookie-session';
+      }
+    } catch {
+      // Ignore malformed JSON
+    }
+  }
+
+  const cookies = document.cookie.split(';').map((c) => c.trim());
+  const cookieNames = ['token=', 'accessToken=', 'authToken=', 'session=', 'connect.sid='];
+  const found = cookies.find((cookie) =>
+    cookieNames.some((prefix) => cookie.startsWith(prefix) && cookie.length > prefix.length)
+  );
+  return found ? 'cookie-session' : null;
+}
+
+function extractGatewayUrl(payload: unknown): string | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const obj = payload as Record<string, unknown>;
+
+  const direct = obj.GatewayPageURL ?? obj.gatewayPageURL ?? obj.paymentUrl ?? obj.url;
+  if (typeof direct === 'string' && direct.trim().startsWith('http')) {
+    return direct.trim();
+  }
+
+  if (obj.data && typeof obj.data === 'object') {
+    const nested = obj.data as Record<string, unknown>;
+    const nestedUrl =
+      nested.GatewayPageURL ?? nested.gatewayPageURL ?? nested.paymentUrl ?? nested.url;
+    if (typeof nestedUrl === 'string' && nestedUrl.trim().startsWith('http')) {
+      return nestedUrl.trim();
+    }
+  }
+
+  return null;
+}
+
 export default function VehicleDetailsClient({ vehicle }: VehicleDetailsClientProps) {
   const router = useRouter();
   const [activeImageIdx, setActiveImageIdx] = useState(0);
+  const [brokenGallery, setBrokenGallery] = useState<Record<number, boolean>>({});
+  const [ownerAvatarBroken, setOwnerAvatarBroken] = useState(false);
+  const [brokenReviewAvatars, setBrokenReviewAvatars] = useState<Record<string, boolean>>({});
+
   const [pickupDate, setPickupDate] = useState('Oct 12');
   const [pickupTime, setPickupTime] = useState('10:00 AM');
   const [returnDate, setReturnDate] = useState('Oct 16');
   const [returnTime, setReturnTime] = useState('10:00 AM');
   const [location, setLocation] = useState(vehicle.location);
+
+  const [bookingLoading, setBookingLoading] = useState(false);
+  const [bookingError, setBookingError] = useState<string | null>(null);
+
+  const gallery = useMemo(() => {
+    const list = Array.isArray(vehicle.gallery)
+      ? vehicle.gallery.filter((src): src is string => typeof src === 'string' && src.trim().length > 0)
+      : [];
+    if (list.length > 0) return list;
+    if (typeof vehicle.image === 'string' && vehicle.image.trim().length > 0) {
+      return [vehicle.image.trim()];
+    }
+    return [];
+  }, [vehicle.gallery, vehicle.image]);
+
+  const reviews = useMemo(() => parseReviews(vehicle.reviews), [vehicle.reviews]);
+  const reviewCountLabel =
+    typeof vehicle.reviews === 'number'
+      ? vehicle.reviews
+      : reviews.length;
 
   const days = 4;
   const baseTotal = vehicle.pricePerDay * days;
@@ -50,7 +161,9 @@ export default function VehicleDetailsClient({ vehicle }: VehicleDetailsClientPr
   const insuranceFee = 32;
   const grandTotal = baseTotal + serviceFee + insuranceFee;
 
-  const handleBookNow = () => {
+  const handleBookNow = async () => {
+    setBookingError(null);
+
     const query = new URLSearchParams({
       pickupDate,
       pickupTime,
@@ -58,8 +171,78 @@ export default function VehicleDetailsClient({ vehicle }: VehicleDetailsClientPr
       returnTime,
       location,
       days: String(days),
+      total: String(grandTotal),
+      gateway: 'sslcommerz',
     });
-    router.push(`/booking/${vehicle.id}?${query.toString()}`);
+    const bookingUrl = `/booking/${vehicle.id}?${query.toString()}`;
+
+    const token = getAuthToken();
+    if (!token) {
+      const loginParams = new URLSearchParams({ callbackUrl: bookingUrl });
+      router.push(`/login?${loginParams.toString()}`);
+      return;
+    }
+
+    setBookingLoading(true);
+    try {
+      const headers: HeadersInit = {
+        'Content-Type': 'application/json',
+      };
+      if (token !== 'cookie-session') {
+        headers.Authorization = `Bearer ${token}`;
+      }
+
+      const res = await fetch(`${API_BASE}/api/payments/sslcommerz/init`, {
+        method: 'POST',
+        headers,
+        credentials: 'include',
+        body: JSON.stringify({
+          vehicleId: vehicle.id,
+          pickupDate,
+          pickupTime,
+          returnDate,
+          returnTime,
+          location,
+          days,
+          baseTotal,
+          serviceFee,
+          insuranceFee,
+          totalAmount: grandTotal,
+          currency: 'BDT',
+        }),
+      });
+
+      const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+
+      if (res.status === 401) {
+        const loginParams = new URLSearchParams({ callbackUrl: bookingUrl });
+        router.push(`/login?${loginParams.toString()}`);
+        return;
+      }
+
+      if (!res.ok) {
+        const msg =
+          typeof data.message === 'string'
+            ? data.message
+            : 'SSLCommerz payment initialization failed.';
+        throw new Error(msg);
+      }
+
+      const gatewayUrl = extractGatewayUrl(data);
+      if (gatewayUrl) {
+        window.location.href = gatewayUrl;
+        return;
+      }
+
+      // Endpoint না থাকলে booking payment page-এ fallback
+      router.push(bookingUrl);
+    } catch (err) {
+      setBookingError(
+        err instanceof Error ? err.message : 'Unable to start SSLCommerz payment.'
+      );
+    } finally {
+      setBookingLoading(false);
+    }
   };
 
   const specs = [
@@ -70,6 +253,17 @@ export default function VehicleDetailsClient({ vehicle }: VehicleDetailsClientPr
     { label: 'Drive', value: vehicle.drive },
     { label: 'Doors', value: vehicle.doors },
   ];
+
+  const activePhoto =
+    !brokenGallery[activeImageIdx] && gallery[activeImageIdx]
+      ? gallery[activeImageIdx]
+      : undefined;
+
+  const ownerWithOptionalRole = vehicle.owner as Vehicle['owner'] & { role?: string };
+  const ownerAvatarSrc =
+    !ownerAvatarBroken && typeof vehicle.owner?.avatar === 'string' && vehicle.owner.avatar.trim()
+      ? vehicle.owner.avatar.trim()
+      : undefined;
 
   return (
     <main className="min-h-screen bg-white">
@@ -95,7 +289,7 @@ export default function VehicleDetailsClient({ vehicle }: VehicleDetailsClientPr
               <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs sm:text-sm text-slate-600">
                 <span className="inline-flex items-center gap-1 font-semibold text-slate-900">
                   <StarIcon /> {vehicle.rating.toFixed(1)}
-                  <span className="font-normal text-slate-500">({vehicle.reviews} reviews)</span>
+                  <span className="font-normal text-slate-500">({reviewCountLabel} reviews)</span>
                 </span>
                 <span className="text-slate-300">|</span>
                 <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
@@ -108,38 +302,49 @@ export default function VehicleDetailsClient({ vehicle }: VehicleDetailsClientPr
 
             {/* Gallery */}
             <div className="space-y-3">
-              <div className="relative aspect-video w-full rounded-2xl overflow-hidden bg-slate-100">
-                <Image
-                  src={vehicle.gallery[activeImageIdx] ?? vehicle.image}
-                  alt={vehicle.name}
-                  fill
-                  sizes="(max-width: 1024px) 100vw, 66vw"
-                  className="object-cover object-center"
-                />
+              <div className="relative aspect-video w-full rounded-2xl overflow-hidden bg-slate-100 flex items-center justify-center">
+                {activePhoto ? (
+                  <Image
+                    src={activePhoto}
+                    alt={vehicle.name}
+                    fill
+                    sizes="(max-width: 1024px) 100vw, 66vw"
+                    unoptimized
+                    onError={() =>
+                      setBrokenGallery((prev) => ({ ...prev, [activeImageIdx]: true }))
+                    }
+                    className="object-cover object-center"
+                  />
+                ) : (
+                  <span className="text-sm font-medium text-slate-400">No photo available</span>
+                )}
               </div>
 
-              <div className="grid grid-cols-5 gap-2.5 sm:gap-3">
-                {vehicle.gallery.map((imgSrc, index) => (
-                  <button
-                    key={`${imgSrc}-${index}`}
-                    type="button"
-                    onClick={() => setActiveImageIdx(index)}
-                    className={`relative aspect-16/10 rounded-xl overflow-hidden bg-slate-100 border-2 transition-all cursor-pointer ${
-                      activeImageIdx === index
-                        ? 'border-blue-600 ring-2 ring-blue-100'
-                        : 'border-transparent hover:opacity-90'
-                    }`}
-                  >
-                    <Image
-                      src={imgSrc}
-                      alt={`${vehicle.name} view ${index + 1}`}
-                      fill
-                      sizes="(max-width: 1024px) 20vw, 13vw"
-                      className="object-cover"
-                    />
-                  </button>
-                ))}
-              </div>
+              {gallery.length > 1 && (
+                <div className="grid grid-cols-5 gap-2.5 sm:gap-3">
+                  {gallery.map((imgSrc, index) => (
+                    <button
+                      key={`${imgSrc}-${index}`}
+                      type="button"
+                      onClick={() => setActiveImageIdx(index)}
+                      className={`relative aspect-16/10 rounded-xl overflow-hidden bg-slate-100 border-2 transition-all cursor-pointer ${
+                        activeImageIdx === index
+                          ? 'border-blue-600 ring-2 ring-blue-100'
+                          : 'border-transparent hover:opacity-90'
+                      }`}
+                    >
+                      <Image
+                        src={imgSrc}
+                        alt={`${vehicle.name} view ${index + 1}`}
+                        fill
+                        sizes="(max-width: 1024px) 20vw, 13vw"
+                        unoptimized
+                        className="object-cover"
+                      />
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
             {/* Specs */}
@@ -155,48 +360,62 @@ export default function VehicleDetailsClient({ vehicle }: VehicleDetailsClientPr
             {/* Description */}
             <section>
               <h2 className="text-base sm:text-lg font-bold text-slate-900 mb-2">Description</h2>
-              <p className="text-sm text-slate-600 leading-relaxed">{vehicle.description}</p>
+              <p className="text-sm text-slate-600 leading-relaxed">
+                {vehicle.description || 'No description provided for this vehicle.'}
+              </p>
             </section>
 
             {/* Features */}
-            <section className="pt-6 border-t border-slate-100">
-              <h2 className="text-base sm:text-lg font-bold text-slate-900 mb-4">
-                Features &amp; Amenities
-              </h2>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3.5">
-                {vehicle.features.map((feature) => (
-                  <div key={feature} className="flex items-center gap-2 text-xs sm:text-sm text-slate-700">
-                    <svg className="w-4 h-4 text-blue-600 shrink-0" viewBox="0 0 20 20" fill="currentColor">
-                      <path
-                        fillRule="evenodd"
-                        d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z"
-                        clipRule="evenodd"
-                      />
-                    </svg>
-                    <span>{feature}</span>
-                  </div>
-                ))}
-              </div>
-            </section>
+            {vehicle.features.length > 0 && (
+              <section className="pt-6 border-t border-slate-100">
+                <h2 className="text-base sm:text-lg font-bold text-slate-900 mb-4">
+                  Features &amp; Amenities
+                </h2>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3.5">
+                  {vehicle.features.map((feature) => (
+                    <div key={feature} className="flex items-center gap-2 text-xs sm:text-sm text-slate-700">
+                      <svg className="w-4 h-4 text-blue-600 shrink-0" viewBox="0 0 20 20" fill="currentColor">
+                        <path
+                          fillRule="evenodd"
+                          d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z"
+                          clipRule="evenodd"
+                        />
+                      </svg>
+                      <span>{feature}</span>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
 
             {/* Owner Profile */}
             <section className="pt-6 border-t border-slate-100">
               <h2 className="text-base sm:text-lg font-bold text-slate-900 mb-4">Owner Profile</h2>
               <div className="flex items-center gap-3.5">
-                <div className="relative h-12 w-12 rounded-full overflow-hidden bg-slate-100 shrink-0">
-                  <Image
-                    src={vehicle.owner.avatar}
-                    alt={vehicle.owner.name}
-                    fill
-                    sizes="48px"
-                    className="object-cover"
-                  />
+                <div className="relative h-12 w-12 rounded-full overflow-hidden bg-slate-100 shrink-0 flex items-center justify-center text-sm font-bold text-slate-600">
+                  {ownerAvatarSrc ? (
+                    <Image
+                      src={ownerAvatarSrc}
+                      alt={vehicle.owner.name}
+                      fill
+                      sizes="48px"
+                      unoptimized
+                      onError={() => setOwnerAvatarBroken(true)}
+                      className="object-cover"
+                    />
+                  ) : (
+                    <span>{vehicle.owner.name.slice(0, 1).toUpperCase()}</span>
+                  )}
                 </div>
                 <div>
                   <h3 className="text-sm font-bold text-slate-900">{vehicle.owner.name}</h3>
                   <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-slate-600">
-                    <span className="text-fuchsia-700 font-medium">{vehicle.owner.role}</span>
-                    <span className="text-slate-300">|</span>
+                    {ownerWithOptionalRole?.role && (
+                      <>
+                        <span className="text-fuchsia-700 font-medium">{ownerWithOptionalRole.role}</span>
+                        <span className="text-slate-300">|</span>
+                      </>
+                    )}
                     <span className="inline-flex items-center gap-0.5 font-semibold text-slate-800">
                       {vehicle.owner.rating} <StarIcon />
                     </span>
@@ -207,38 +426,61 @@ export default function VehicleDetailsClient({ vehicle }: VehicleDetailsClientPr
               </div>
             </section>
 
-            {/* Recent Reviews */}
+            {/* Reviews */}
             <section className="pt-6 border-t border-slate-100">
-              <h2 className="text-base sm:text-lg font-bold text-slate-900 mb-4">Recent Reviews</h2>
-              <div className="space-y-5">
-                {REVIEWS.map((review) => (
-                  <div key={review.id} className="flex items-start gap-3">
-                    <div className="relative h-9 w-9 rounded-full overflow-hidden bg-slate-100 shrink-0">
-                      <Image
-                        src={review.avatar}
-                        alt={review.name}
-                        fill
-                        sizes="36px"
-                        className="object-cover"
-                      />
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-semibold text-slate-900">{review.name}</span>
-                        <div className="flex items-center gap-0.5">
-                          {Array.from({ length: review.rating }).map((_, i) => (
-                            <StarIcon key={i} />
-                          ))}
+              <h2 className="text-base sm:text-lg font-bold text-slate-900 mb-4">Reviews</h2>
+              {reviews.length === 0 ? (
+                <p className="text-xs sm:text-sm text-slate-500">
+                  No reviews yet for this vehicle.
+                </p>
+              ) : (
+                <div className="space-y-5">
+                  {reviews.map((review) => {
+                    const showAvatar =
+                      Boolean(review.avatar) && !brokenReviewAvatars[review.id];
+                    return (
+                      <div key={review.id} className="flex items-start gap-3">
+                        <div className="relative h-9 w-9 rounded-full overflow-hidden bg-slate-100 shrink-0 flex items-center justify-center text-xs font-semibold text-slate-600">
+                          {showAvatar && review.avatar ? (
+                            <Image
+                              src={review.avatar}
+                              alt={review.name}
+                              fill
+                              sizes="36px"
+                              unoptimized
+                              onError={() =>
+                                setBrokenReviewAvatars((prev) => ({
+                                  ...prev,
+                                  [review.id]: true,
+                                }))
+                              }
+                              className="object-cover"
+                            />
+                          ) : (
+                            <span>{review.name.slice(0, 1).toUpperCase()}</span>
+                          )}
                         </div>
-                        <span className="text-xs text-slate-400">{review.time}</span>
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-semibold text-slate-900">
+                              {review.name}
+                            </span>
+                            <div className="flex items-center gap-0.5">
+                              {Array.from({ length: review.rating }).map((_, i) => (
+                                <StarIcon key={i} />
+                              ))}
+                            </div>
+                            <span className="text-xs text-slate-400">{review.time}</span>
+                          </div>
+                          <p className="mt-1 text-xs sm:text-sm text-slate-600 leading-relaxed">
+                            {review.comment}
+                          </p>
+                        </div>
                       </div>
-                      <p className="mt-1 text-xs sm:text-sm text-slate-600 leading-relaxed">
-                        {review.comment}
-                      </p>
-                    </div>
-                  </div>
-                ))}
-              </div>
+                    );
+                  })}
+                </div>
+              )}
             </section>
           </div>
 
@@ -321,15 +563,22 @@ export default function VehicleDetailsClient({ vehicle }: VehicleDetailsClientPr
                 <span className="text-lg font-bold text-slate-900">${grandTotal}</span>
               </div>
 
+              {bookingError && (
+                <p className="rounded-lg bg-rose-50 border border-rose-200 px-3 py-2 text-xs text-rose-700">
+                  {bookingError}
+                </p>
+              )}
+
               <button
                 type="button"
-                onClick={handleBookNow}
-                className="w-full rounded-lg bg-blue-600 hover:bg-blue-700 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors cursor-pointer"
+                disabled={bookingLoading}
+                onClick={() => void handleBookNow()}
+                className="w-full rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors cursor-pointer"
               >
-                Book Now
+                {bookingLoading ? 'Redirecting to SSLCommerz...' : 'Book Now'}
               </button>
               <p className="text-center text-[11px] text-slate-400">
-                Free cancellation up to 24h before trip
+                Secured by SSLCommerz &bull; Free cancellation up to 24h before trip
               </p>
             </div>
           </aside>

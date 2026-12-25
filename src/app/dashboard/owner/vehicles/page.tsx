@@ -1,35 +1,176 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import Image from "next/image";
-import {
-  Search,
-  Plus,
-  Star,
-  Trash2,
-  Eye,
-  Pencil,
-  Globe,
-  EyeOff,
-  Car,
-} from "lucide-react";
-import { initialVehicles } from "@/Components/dashbaord/owner/data/ownerMockData";
+import { Search, Plus, Car, Loader2, RefreshCw } from "lucide-react";
 import { Vehicle, VehicleStatus } from "@/Components/dashbaord/owner/types/owner";
+import OwnerVehicleCard from "@/Components/dashbaord/owner/OwnerVehicleCard";
+import EditVehicleModal from "@/Components/dashbaord/owner/EditVehicleModal";
+import { getStoredToken } from "@/lib/auth-storage";
+import {
+  fetchMyVehicles,
+  updateVehicleApi,
+  deleteVehicleApi,
+} from "@/services/vehicles.service";
 
 const BASE = "/dashboard/owner";
 
-const STATUS_STYLE: Record<VehicleStatus, string> = {
-  Available: "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/80",
-  Rented: "bg-blue-50 text-blue-700 ring-1 ring-blue-200/80",
-  Unpublished: "bg-slate-100 text-slate-600 ring-1 ring-slate-200",
-};
+interface RawVehicle {
+  id: string;
+  title?: string;
+  name?: string;
+  brand?: string;
+  model?: string;
+  year?: number;
+  category?: string;
+  registrationNo?: string;
+  registrationInfo?: string;
+  description?: string;
+  dailyPrice?: number;
+  location?: string;
+  transmission?: string;
+  fuelType?: string;
+  seats?: number;
+  seatingCapacity?: number;
+  features?: string[];
+  images?: string[];
+  isPublished?: boolean;
+  approvalStatus?: string;
+  status?: string;
+  trips?: number;
+  ratingAvg?: number;
+  rating?: number;
+  ratingCount?: number;
+  reviewsCount?: number;
+}
+
+function normalizeFuelType(value?: string): Vehicle["fuelType"] {
+  if (
+    value === "Electric" ||
+    value === "Hybrid" ||
+    value === "Petrol" ||
+    value === "Diesel"
+  ) {
+    return value;
+  }
+  if (value?.toUpperCase() === "EV") return "Electric";
+  return "Petrol";
+}
+
+function normalizeStatus(raw: RawVehicle): VehicleStatus {
+  if (raw.status === "Rented") return "Rented";
+  if (raw.isPublished === false || raw.status === "Unpublished") {
+    return "Unpublished";
+  }
+  return "Available";
+}
+
+function mapApiVehicle(raw: RawVehicle): Vehicle {
+  return {
+    id: raw.id,
+    name: raw.title || raw.name || "Untitled Vehicle",
+    brand: raw.brand || "",
+    model: raw.model || "",
+    year: raw.year ?? 2024,
+    category: raw.category || "SEDAN",
+    registrationInfo: raw.registrationNo || raw.registrationInfo || "",
+    description: raw.description || "",
+    dailyPrice: raw.dailyPrice ?? 0,
+    location: raw.location || "—",
+    transmission: raw.transmission === "Manual" ? "Manual" : "Automatic",
+    fuelType: normalizeFuelType(raw.fuelType),
+    seatingCapacity: raw.seats ?? raw.seatingCapacity ?? 5,
+    features: Array.isArray(raw.features) ? raw.features : [],
+    images: Array.isArray(raw.images) ? raw.images.filter(Boolean) : [],
+    status: normalizeStatus(raw),
+    trips: raw.trips ?? 0,
+    rating: raw.ratingAvg ?? raw.rating ?? 0,
+    reviewsCount: raw.ratingCount ?? raw.reviewsCount ?? 0,
+  };
+}
 
 export default function MyVehiclesPage() {
-  const [vehicles, setVehicles] = useState<Vehicle[]>(initialVehicles);
+  const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [search, setSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("ALL");
   const [statusFilter, setStatusFilter] = useState<"ALL" | VehicleStatus>("ALL");
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [editingVehicle, setEditingVehicle] = useState<Vehicle | null>(null);
+  const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
+  const [feedback, setFeedback] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
+
+  useEffect(() => {
+    let ignore = false;
+
+    const loadInitial = async () => {
+      const token = getStoredToken();
+      if (!token) {
+        if (!ignore) {
+          setLoading(false);
+          setFeedback({
+            type: "error",
+            text: "Please sign in again to view your vehicles.",
+          });
+        }
+        return;
+      }
+
+      try {
+        const list = (await fetchMyVehicles(token)) as RawVehicle[];
+        if (!ignore) {
+          setVehicles(list.map(mapApiVehicle));
+          setFeedback(null);
+        }
+      } catch (err) {
+        if (!ignore) {
+          setFeedback({
+            type: "error",
+            text: err instanceof Error ? err.message : "Failed to load vehicles.",
+          });
+        }
+      } finally {
+        if (!ignore) {
+          setLoading(false);
+        }
+      }
+    };
+
+    void loadInitial();
+
+    return () => {
+      ignore = true;
+    };
+  }, []);
+
+  const handleRefresh = useCallback(async () => {
+    const token = getStoredToken();
+    if (!token) {
+      setFeedback({
+        type: "error",
+        text: "Please sign in again to view your vehicles.",
+      });
+      return;
+    }
+
+    setRefreshing(true);
+    try {
+      const list = (await fetchMyVehicles(token)) as RawVehicle[];
+      setVehicles(list.map(mapApiVehicle));
+      setFeedback(null);
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err instanceof Error ? err.message : "Failed to refresh vehicles.",
+      });
+    } finally {
+      setRefreshing(false);
+    }
+  }, []);
 
   const categories = useMemo(() => {
     const unique = new Set(vehicles.map((v) => v.category));
@@ -66,21 +207,80 @@ export default function MyVehiclesPage() {
     });
   }, [vehicles, search, categoryFilter, statusFilter]);
 
-  const handleTogglePublish = (id: string) => {
+  const handleTogglePublish = async (vehicle: Vehicle) => {
+    const token = getStoredToken();
+    if (!token) {
+      setFeedback({ type: "error", text: "Session expired. Please sign in again." });
+      return;
+    }
+
+    const nextPublished = vehicle.status === "Unpublished";
+    const nextStatus: VehicleStatus = nextPublished ? "Available" : "Unpublished";
+    const prevVehicles = vehicles;
+
+    setBusyId(vehicle.id);
+    setFeedback(null);
     setVehicles((prev) =>
-      prev.map((v) =>
-        v.id === id
-          ? {
-              ...v,
-              status: v.status === "Unpublished" ? "Available" : "Unpublished",
-            }
-          : v
-      )
+      prev.map((v) => (v.id === vehicle.id ? { ...v, status: nextStatus } : v))
     );
+
+    try {
+      await updateVehicleApi(token, vehicle.id, { isPublished: nextPublished });
+      window.dispatchEvent(new Event("ridenest:vehicles-updated"));
+      setFeedback({
+        type: "success",
+        text: nextPublished ? "Vehicle published." : "Vehicle unpublished.",
+      });
+    } catch (err) {
+      setVehicles(prevVehicles);
+      setFeedback({
+        type: "error",
+        text:
+          err instanceof Error
+            ? err.message
+            : "Failed to update publish status.",
+      });
+    } finally {
+      setBusyId(null);
+    }
   };
 
-  const handleDelete = (id: string) => {
-    setVehicles((prev) => prev.filter((v) => v.id !== id));
+  const handleDelete = async (vehicle: Vehicle) => {
+    const token = getStoredToken();
+    if (!token) {
+      setFeedback({ type: "error", text: "Session expired. Please sign in again." });
+      return;
+    }
+
+    setBusyId(vehicle.id);
+    setFeedback(null);
+
+    try {
+      await deleteVehicleApi(token, vehicle.id);
+      setVehicles((prev) => prev.filter((v) => v.id !== vehicle.id));
+      window.dispatchEvent(new Event("ridenest:vehicles-updated"));
+      setFeedback({
+        type: "success",
+        text: `"${vehicle.name}" deleted.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err instanceof Error ? err.message : "Failed to delete vehicle.",
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleSavedVehicle = (updated: Vehicle) => {
+    setVehicles((prev) =>
+      prev.map((v) => (v.id === updated.id ? updated : v))
+    );
+    setFeedback({
+      type: "success",
+      text: `"${updated.name}" updated.`,
+    });
   };
 
   return (
@@ -96,14 +296,38 @@ export default function MyVehiclesPage() {
           </p>
         </div>
 
-        <Link
-          href={`${BASE}/vehicles/add`}
-          className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-medium text-white shadow-xs hover:bg-blue-700 transition-colors"
-        >
-          <Plus className="w-4 h-4" />
-          Add New Vehicle
-        </Link>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void handleRefresh()}
+            disabled={refreshing || loading}
+            className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+          >
+            <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} />
+            Refresh
+          </button>
+
+          <Link
+            href={`${BASE}/vehicles/add`}
+            className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-medium text-white shadow-xs hover:bg-blue-700 transition-colors"
+          >
+            <Plus className="w-4 h-4" />
+            Add New Vehicle
+          </Link>
+        </div>
       </div>
+
+      {feedback && (
+        <div
+          className={`rounded-xl border px-4 py-2.5 text-xs font-semibold ${
+            feedback.type === "error"
+              ? "border-rose-200 bg-rose-50 text-rose-700"
+              : "border-emerald-200 bg-emerald-50 text-emerald-800"
+          }`}
+        >
+          {feedback.text}
+        </div>
+      )}
 
       {/* Summary Strip */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -163,12 +387,21 @@ export default function MyVehiclesPage() {
       </div>
 
       {/* Vehicles Grid */}
-      {filteredVehicles.length === 0 ? (
+      {loading ? (
+        <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center text-sm text-slate-500">
+          <span className="inline-flex items-center gap-2">
+            <Loader2 className="w-4 h-4 animate-spin" />
+            Loading your vehicles...
+          </span>
+        </div>
+      ) : filteredVehicles.length === 0 ? (
         <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center space-y-3">
           <div className="mx-auto w-11 h-11 rounded-full bg-slate-100 text-slate-500 flex items-center justify-center">
             <Car className="w-5 h-5" />
           </div>
-          <p className="text-sm font-medium text-slate-800">No vehicles match your filter</p>
+          <p className="text-sm font-medium text-slate-800">
+            No vehicles match your filter
+          </p>
           <button
             type="button"
             onClick={() => {
@@ -176,138 +409,35 @@ export default function MyVehiclesPage() {
               setCategoryFilter("ALL");
               setStatusFilter("ALL");
             }}
-            className="text-xs font-medium text-blue-600 hover:underline"
+            className="text-xs font-medium text-blue-600 hover:underline cursor-pointer"
           >
             Reset filters
           </button>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
-          {filteredVehicles.map((vehicle) => {
-            const coverImage = vehicle.images[0];
-            const isUnpublished = vehicle.status === "Unpublished";
-
-            return (
-              <div
-                key={vehicle.id}
-                className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs hover:shadow-md transition-shadow flex flex-col"
-              >
-                <div className="relative h-48 w-full bg-slate-100">
-                  {coverImage ? (
-                    <Image
-                      src={coverImage}
-                      alt={vehicle.name}
-                      fill
-                      sizes="(max-width: 768px) 100vw, 33vw"
-                      unoptimized
-                      className="object-cover"
-                    />
-                  ) : (
-                    <div className="h-full w-full flex items-center justify-center text-slate-400">
-                      <Car className="w-8 h-8" />
-                    </div>
-                  )}
-                  <span
-                    className={`absolute top-3 right-3 px-2.5 py-1 rounded-full text-xs font-semibold ${
-                      STATUS_STYLE[vehicle.status]
-                    }`}
-                  >
-                    {vehicle.status}
-                  </span>
-                </div>
-
-                <div className="p-5 flex-1 flex flex-col justify-between gap-4">
-                  <div className="space-y-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <h2 className="font-semibold text-slate-900 leading-snug">
-                        {vehicle.name}
-                      </h2>
-                      <span className="text-sm font-bold text-slate-900 shrink-0">
-                        ${vehicle.dailyPrice}
-                        <span className="text-xs font-normal text-slate-500">/day</span>
-                      </span>
-                    </div>
-                    <p className="text-xs text-slate-500">
-                      {vehicle.year} • {vehicle.category} • {vehicle.fuelType}
-                    </p>
-                    <p className="text-xs text-slate-400 truncate">
-                      {vehicle.location}
-                    </p>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2 pt-3 border-t border-slate-100 text-xs">
-                    <div>
-                      <span className="text-slate-400">Completed Trips</span>
-                      <p className="font-semibold text-slate-800">{vehicle.trips}</p>
-                    </div>
-                    <div>
-                      <span className="text-slate-400">Rating</span>
-                      <p className="font-semibold text-slate-800 inline-flex items-center gap-1">
-                        <Star className="w-3.5 h-3.5 text-amber-400 fill-amber-400" />
-                        {vehicle.rating > 0
-                          ? `${vehicle.rating} (${vehicle.reviewsCount})`
-                          : "New"}
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between gap-2 pt-3 border-t border-slate-100">
-                    <Link
-                      href={`${BASE}/vehicles/${vehicle.id}`}
-                      className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:underline"
-                    >
-                      <Eye className="w-3.5 h-3.5" />
-                      Details
-                    </Link>
-
-                    <div className="flex items-center gap-1.5">
-                      <Link
-                        href={`${BASE}/vehicles/${vehicle.id}/edit`}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                        Edit
-                      </Link>
-
-                      <button
-                        type="button"
-                        disabled={vehicle.status === "Rented"}
-                        onClick={() => handleTogglePublish(vehicle.id)}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium disabled:opacity-40 disabled:cursor-not-allowed ${
-                          isUnpublished
-                            ? "bg-emerald-600 text-white hover:bg-emerald-700"
-                            : "border border-slate-200 text-slate-700 hover:bg-slate-50"
-                        }`}
-                      >
-                        {isUnpublished ? (
-                          <>
-                            <Globe className="w-3.5 h-3.5" />
-                            Publish
-                          </>
-                        ) : (
-                          <>
-                            <EyeOff className="w-3.5 h-3.5" />
-                            Unpublish
-                          </>
-                        )}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => handleDelete(vehicle.id)}
-                        aria-label={`Delete ${vehicle.name}`}
-                        className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 transition-colors"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            );
-          })}
+          {filteredVehicles.map((vehicle) => (
+            <OwnerVehicleCard
+              key={vehicle.id}
+              vehicle={vehicle}
+              isBusy={busyId === vehicle.id}
+              imageBroken={Boolean(brokenImages[vehicle.id])}
+              onImageError={(id) =>
+                setBrokenImages((prev) => ({ ...prev, [id]: true }))
+              }
+              onEdit={(v) => setEditingVehicle(v)}
+              onTogglePublish={(v) => void handleTogglePublish(v)}
+              onDelete={(v) => void handleDelete(v)}
+            />
+          ))}
         </div>
       )}
+
+      <EditVehicleModal
+        vehicle={editingVehicle}
+        onClose={() => setEditingVehicle(null)}
+        onSaved={handleSavedVehicle}
+      />
     </div>
   );
 }

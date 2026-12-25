@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -18,7 +18,8 @@ import {
   LogOut,
   ShieldCheck,
 } from "lucide-react";
-import { clearAuthSession } from "@/lib/auth-storage";
+import { clearAuthSession, getStoredToken } from "@/lib/auth-storage";
+import { fetchAdminVehicles } from "@/services/vehicles.service";
 
 const BASE = "/dashboard/admin";
 
@@ -29,23 +30,61 @@ interface NavItem {
   badge?: string;
 }
 
-const NAV_LINKS: NavItem[] = [
-  { name: "Overview", href: BASE, icon: LayoutDashboard },
-  { name: "Users", href: `${BASE}/users`, icon: Users },
-  { name: "Customers", href: `${BASE}/customers`, icon: UserCheck },
-  { name: "Vehicle Owners", href: `${BASE}/owners`, icon: Briefcase },
-  { name: "Vehicles", href: `${BASE}/vehicles`, icon: Car, badge: "3" },
-  { name: "Bookings", href: `${BASE}/bookings`, icon: CalendarRange },
-  { name: "Payments", href: `${BASE}/payments`, icon: CreditCard },
-  { name: "Reviews", href: `${BASE}/reviews`, icon: Star },
-  { name: "Reports", href: `${BASE}/reports`, icon: FileBarChart2 },
-  { name: "Analytics", href: `${BASE}/analytics`, icon: LineChart },
-  { name: "Settings", href: `${BASE}/settings`, icon: Settings },
-];
-
 export default function AdminSidebar() {
   const pathname = usePathname();
   const router = useRouter();
+  const [vehiclesCount, setVehiclesCount] = useState<number | null>(null);
+
+  useEffect(() => {
+    let ignore = false;
+
+    const loadVehiclesCount = async () => {
+      const token = getStoredToken();
+      if (!token) return;
+
+      try {
+        const list = await fetchAdminVehicles(token);
+        if (ignore) return;
+        setVehiclesCount(Array.isArray(list) ? list.length : 0);
+      } catch {
+        // Sidebar badge should fail silently without blocking navigation
+      }
+    };
+
+    void loadVehiclesCount();
+
+    const onVehiclesUpdated = () => {
+      void loadVehiclesCount();
+    };
+    window.addEventListener("ridenest:vehicles-updated", onVehiclesUpdated);
+
+    return () => {
+      ignore = true;
+      window.removeEventListener("ridenest:vehicles-updated", onVehiclesUpdated);
+    };
+  }, [pathname]);
+
+  const navLinks = useMemo<NavItem[]>(
+    () => [
+      { name: "Overview", href: BASE, icon: LayoutDashboard },
+      { name: "Users", href: `${BASE}/users`, icon: Users },
+      { name: "Customers", href: `${BASE}/customers`, icon: UserCheck },
+      { name: "Vehicle Owners", href: `${BASE}/owners`, icon: Briefcase },
+      {
+        name: "Vehicles",
+        href: `${BASE}/vehicles`,
+        icon: Car,
+        badge: vehiclesCount !== null ? String(vehiclesCount) : undefined,
+      },
+      { name: "Bookings", href: `${BASE}/bookings`, icon: CalendarRange },
+      { name: "Payments", href: `${BASE}/payments`, icon: CreditCard },
+      { name: "Reviews", href: `${BASE}/reviews`, icon: Star },
+      { name: "Reports", href: `${BASE}/reports`, icon: FileBarChart2 },
+      { name: "Analytics", href: `${BASE}/analytics`, icon: LineChart },
+      { name: "Settings", href: `${BASE}/settings`, icon: Settings },
+    ],
+    [vehiclesCount]
+  );
 
   const handleLogout = () => {
     clearAuthSession();
@@ -62,13 +101,15 @@ export default function AdminSidebar() {
             <ShieldCheck className="w-5 h-5" />
           </div>
           <div>
-            <p className="text-white font-semibold text-sm leading-tight">DriveShare</p>
+            <p className="text-white font-semibold text-sm leading-tight">
+              RideNest
+            </p>
             <p className="text-[11px] text-slate-400">Admin Console</p>
           </div>
         </div>
 
         <nav className="px-3 py-3 space-y-0.5 overflow-y-auto flex-1 [scrollbar-none] [&::-webkit-scrollbar]:hidden">
-          {NAV_LINKS.map((item) => {
+          {navLinks.map((item) => {
             const Icon = item.icon;
             const active =
               item.href === BASE
@@ -89,7 +130,7 @@ export default function AdminSidebar() {
                   {item.name}
                 </span>
                 {item.badge && (
-                  <span className="text-[10px] font-semibold bg-amber-500/20 text-amber-300 px-1.5 py-0.5 rounded-full">
+                  <span className="text-[10px] font-semibold bg-amber-500/20 text-amber-300 px-1.5 py-0.5 rounded-full tabular-nums">
                     {item.badge}
                   </span>
                 )}
@@ -106,7 +147,9 @@ export default function AdminSidebar() {
               AD
             </div>
             <div className="min-w-0">
-              <p className="text-xs font-semibold text-white truncate">System Admin</p>
+              <p className="text-xs font-semibold text-white truncate">
+                System Admin
+              </p>
               <p className="text-[10px] text-slate-400 truncate">Superuser</p>
             </div>
           </div>
